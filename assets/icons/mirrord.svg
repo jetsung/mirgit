@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- 渐变定义：青色到紫色 -->
+    <linearGradient id="gradLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F2FE" />
+      <stop offset="100%" stop-color="#4FACFE" />
+    </linearGradient>
+    <linearGradient id="gradRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9B51E0" />
+      <stop offset="100%" stop-color="#7F00FF" />
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3A3D4D" />
+      <stop offset="100%" stop-color="#21232D" />
+    </linearGradient>
+  </defs>
+
+  <!-- 深色圆角矩形底 -->
+  <rect x="16" y="16" width="224" height="224" rx="52" ry="52" fill="#181920" stroke="url(#borderGrad)" stroke-width="4" />
+
+  <!-- 镜像对称双弧与节点 -->
+  <!-- 左弧：凸向左侧，带起点与终点节点 -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 中轴镜像分割暗示微光 -->
+    <line x1="128" y1="56" x2="128" y2="200" stroke="#2B2D3A" stroke-width="2" stroke-dasharray="6 6" />
+
+    <!-- 左侧弧 -->
+    <path d="M 112 64 C 64 64 64 128 64 128 C 64 128 64 192 112 192" stroke="url(#gradLeft)" stroke-width="18" />
+
+    <!-- 右侧弧 -->
+    <path d="M 144 64 C 192 64 192 128 192 128 C 192 128 192 192 144 192" stroke="url(#gradRight)" stroke-width="18" />
+  </g>
+
+  <!-- 节点圆点，体现 Git/镜像拓扑感 -->
+  <circle cx="112" cy="64" r="10" fill="#00F2FE" />
+  <circle cx="112" cy="192" r="10" fill="#4FACFE" />
+  <circle cx="144" cy="64" r="10" fill="#9B51E0" />
+  <circle cx="144" cy="192" r="10" fill="#7F00FF" />
+</svg>

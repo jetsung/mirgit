@@ -1,0 +1,1063 @@
+//! AtomGit v5 API 的 `GitProvider` 实现。
+//!
+//! 依据参考实现与开放平台惯例：
+//! - 鉴权：`Authorization: Bearer <token>`
+//! - 建仓：`POST /api/v5/user/repos`（owner 为配置用户名）或 `POST /api/v5/orgs/{owner}/repos`
+//!   载荷 `{name, path, public, auto_init, default_branch, description}`，`public` 为数字（1=公开）
+//! - 列表：`GET /api/v5/user/repos?page=&per_page=` 翻页直到空页
+
+use std::fmt;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use reqwest::{Client, StatusCode};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::GitProvider;
+use crate::models::{PushMirrorInfo, RepoDetails, RepoMetadataUpdate, RepoSummary, mask_token};
+
+/// AtomGit 对**创建推送镜像**的速率限制：滑动一分钟内最多 5 次。
+/// 客户端主动排队（而非撞上限后被拒），连续创建时自动等待。
+const MIRROR_WRITE_LIMIT: usize = 5;
+/// AtomGit 对**单个仓库**推送镜像的总量限制：最多同时存在 5 条。
+/// 公开供 UI 侧据此禁用「添加」并在请求前拦截（超额创建会被平台拒绝）。
+pub const MIRROR_TOTAL_LIMIT: usize = 5;
+/// 镜像写入的滑动窗口长度。
+const MIRROR_WRITE_WINDOW: Duration = Duration::from_secs(60);
+
+/// 全进程共享的「创建推送镜像」调用时刻。provider 每次派发都会新建实例，
+/// 窗口状态必须放在实例之外，跨仓库的连续批量保存才能一起排队。
+static MIRROR_WRITES: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+
+/// 滑动窗口限流判定：`ages` 为各次调用距今的时长（窗口外的过期项会被剔除）。
+/// 返回 `None` 表示额度未用完、可立即发起；返回 `Some(d)` 表示需等待 `d`（最早一次
+/// 移出窗口的时间）后重试。
+fn mirror_write_wait(ages: &[Duration], limit: usize, window: Duration) -> Option<Duration> {
+    let fresh: Vec<Duration> = ages.iter().copied().filter(|age| *age < window).collect();
+    if fresh.len() < limit {
+        return None;
+    }
+    let oldest = *fresh.iter().max()?;
+    // 下限 200ms：避免刚过期时窗口剩余时间趋近 0 造成空转。
+    Some((window.saturating_sub(oldest)).max(Duration::from_millis(200)))
+}
+
+/// 占用一个创建额度：窗口内未满上限则记录当前时刻并返回 `None`（立即放行）；
+/// 已满则返回需等待时长（不记录，调用方等待后重试）。
+fn take_mirror_write_slot() -> Option<Duration> {
+    let mut calls = MIRROR_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    calls.retain(|t| t.elapsed() < MIRROR_WRITE_WINDOW);
+    let ages: Vec<Duration> = calls.iter().map(Instant::elapsed).collect();
+    match mirror_write_wait(&ages, MIRROR_WRITE_LIMIT, MIRROR_WRITE_WINDOW) {
+        Some(wait) => Some(wait),
+        None => {
+            calls.push(Instant::now());
+            None
+        }
+    }
+}
+
+/// 达到每分钟上限时主动等待（锁不在持有期间跨越 `await`）。
+async fn acquire_mirror_write_slot() {
+    while let Some(wait) = take_mirror_write_slot() {
+        tracing::info!(
+            wait_secs = wait.as_secs(),
+            "AtomGit 创建推送镜像已达每分钟 {MIRROR_WRITE_LIMIT} 次上限，排队等待"
+        );
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// 鉴权头名称。
+const AUTH_HEADER: &str = "Authorization";
+
+/// AtomGit 平台 provider。
+/// 默认分页大小。
+const DEFAULT_PAGE_LIMIT: u32 = 50;
+
+/// 内部反序列化用：AtomGit 仓库对象（真实响应中可见性为 `private` 布尔；未知字段一律忽略）。
+#[derive(Debug, Deserialize)]
+struct AtomGitRepo {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    full_name: String,
+    #[serde(default)]
+    owner: Option<AtomGitOwner>,
+    #[serde(default)]
+    namespace: Option<AtomGitNamespace>,
+    #[serde(default)]
+    permission: Option<AtomGitPermissions>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    website: Option<String>,
+    #[serde(default)]
+    homepage: Option<String>,
+    #[serde(default)]
+    private: Option<bool>,
+    #[serde(default)]
+    html_url: Option<String>,
+    /// 仓库网页地址（真实响应字段 `web_url`）。
+    #[serde(default)]
+    web_url: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+/// 内部反序列化用：归属者信息。
+#[derive(Debug, Deserialize)]
+struct AtomGitOwner {
+    login: Option<String>,
+    username: Option<String>,
+    path: Option<String>,
+}
+
+/// 内部反序列化用：命名空间（多级归属路径）。
+#[derive(Debug, Deserialize)]
+struct AtomGitNamespace {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// 内部反序列化用：当前用户信息。
+#[derive(Debug, Deserialize)]
+struct AtomGitUser {
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+}
+
+/// 内部反序列化用：当前令牌对仓库的权限（单数字段 `permission`：admin/push/pull）。
+#[derive(Debug, Deserialize)]
+struct AtomGitPermissions {
+    #[serde(default)]
+    admin: Option<bool>,
+}
+
+impl AtomGitRepo {
+    /// 当前令牌是否具有管理权限；权限字段缺失时保守保留。
+    fn can_admin(&self) -> bool {
+        self.permission
+            .as_ref()
+            .and_then(|p| p.admin)
+            .unwrap_or(true)
+    }
+
+    fn owner_login(&self) -> String {
+        if let Some(owner) = &self.owner
+            && let Some(login) = owner
+                .login
+                .as_deref()
+                .or(owner.username.as_deref())
+                .or(owner.path.as_deref())
+            && !login.is_empty()
+        {
+            return login.to_string();
+        }
+        if let Some(ns) = &self.namespace
+            && let Some(path) = &ns.path
+        {
+            // 命名空间路径取首段作为 owner。
+            if let Some(first) = path.split('/').next()
+                && !first.is_empty()
+            {
+                return first.to_string();
+            }
+        }
+        self.full_name
+            .split_once('/')
+            .map(|(owner, _)| owner.to_string())
+            .unwrap_or_default()
+    }
+
+    fn is_private(&self) -> bool {
+        self.private.unwrap_or(false)
+    }
+
+    fn website(&self) -> Option<String> {
+        self.website.clone().or_else(|| self.homepage.clone())
+    }
+}
+
+impl From<AtomGitRepo> for RepoSummary {
+    fn from(r: AtomGitRepo) -> Self {
+        let (website, private, owner, web_url) =
+            (r.website(), r.is_private(), r.owner_login(), r.web_url);
+        Self {
+            owner,
+            name: r.name,
+            full_name: r.full_name,
+            description: r.description,
+            website,
+            private,
+            web_url,
+            push_mirrors: Vec::new(),
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+impl From<AtomGitRepo> for RepoDetails {
+    fn from(r: AtomGitRepo) -> Self {
+        let (website, private, owner) = (r.website(), r.is_private(), r.owner_login());
+        Self {
+            owner,
+            name: r.name,
+            full_name: r.full_name,
+            description: r.description,
+            website,
+            private,
+            default_branch: None,
+            html_url: r.html_url,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+/// AtomGit 平台 provider。
+pub struct AtomGitProvider {
+    client: Client,
+    /// 归一化后的 API 根，形如 `https://api.atomgit.com/api/v5`。
+    api_root: String,
+    /// 网页端内部 API 根（镜像创建等网页能力；默认 `https://web-api.atomgit.com`）。
+    web_api_base: String,
+    token: String,
+    /// 网页令牌（网页端内部 API 的登录态 Bearer，用于镜像创建/删除；API token 不同）。
+    web_token: String,
+    /// 平台配置的用户名（建仓时用于区分 user/orgs 端点；为空则运行期查询）。
+    username: String,
+    page_limit: u32,
+}
+
+impl fmt::Debug for AtomGitProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AtomGitProvider")
+            .field("api_root", &self.api_root)
+            .field("token", &mask_token(&self.token))
+            .finish()
+    }
+}
+
+impl AtomGitProvider {
+    /// 创建 provider；`base_url` 可为 API 根（`https://api.atomgit.com` 或带 `/api/v5`），内部统一归一化。
+    /// `web_token` 为网页端内部 API 的登录态（镜像创建/删除用，API token 不同）。
+    pub fn new(
+        base_url: &str,
+        token: &str,
+        username: &str,
+        web_token: &str,
+        proxy_url: Option<&str>,
+    ) -> Self {
+        Self::with_page_limit(
+            base_url,
+            token,
+            username,
+            web_token,
+            proxy_url,
+            DEFAULT_PAGE_LIMIT,
+        )
+    }
+
+    /// 同 [`AtomGitProvider::new`]，但允许自定义分页大小（测试用）。
+    pub fn with_page_limit(
+        base_url: &str,
+        token: &str,
+        username: &str,
+        web_token: &str,
+        proxy_url: Option<&str>,
+        page_limit: u32,
+    ) -> Self {
+        let client = super::build_client(proxy_url);
+        Self {
+            client,
+            api_root: normalize_api_root(base_url),
+            web_api_base: "https://web-api.atomgit.com".to_string(),
+            token: token.to_string(),
+            web_token: web_token.to_string(),
+            username: username.to_string(),
+            page_limit,
+        }
+    }
+
+    fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .get(format!("{}{path}", self.api_root))
+            .header(AUTH_HEADER, format!("Bearer {}", self.token))
+    }
+
+    /// 获取当前令牌所属用户登录名（建仓端点判定用）。
+    async fn current_login(&self) -> anyhow::Result<String> {
+        let user: AtomGitUser = self
+            .get("/user")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let login = user.login.or(user.username).unwrap_or_default();
+        if login.is_empty() {
+            anyhow::bail!("AtomGit 未返回当前用户登录名");
+        }
+        Ok(login)
+    }
+
+    /// 建仓端点判定使用的用户名：优先配置的用户名，否则运行期查询。
+    async fn effective_username(&self) -> anyhow::Result<String> {
+        if !self.username.is_empty() {
+            return Ok(self.username.clone());
+        }
+        self.current_login().await
+    }
+}
+
+/// 归一化 AtomGit API 根：去尾斜杠、去掉已有 `/api/v5` 后缀后统一补回。
+fn normalize_api_root(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let trimmed = trimmed.strip_suffix("/api/v5").unwrap_or(trimmed);
+    format!("{trimmed}/api/v5")
+}
+
+#[async_trait]
+impl GitProvider for AtomGitProvider {
+    async fn fetch_repos(&self) -> anyhow::Result<Vec<RepoSummary>> {
+        let mut all = Vec::new();
+        let mut page = 1u32;
+        loop {
+            let items: Vec<AtomGitRepo> = self
+                .get(&format!(
+                    "/user/repos?page={page}&per_page={}",
+                    self.page_limit
+                ))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let empty = items.is_empty();
+            // 只保留有管理权限的仓库。
+            all.extend(
+                items
+                    .into_iter()
+                    .filter(|r| r.can_admin())
+                    .map(RepoSummary::from),
+            );
+            if empty {
+                break;
+            }
+            page += 1;
+        }
+        tracing::info!(
+            total = all.len(),
+            token = %mask_token(&self.token),
+            "已拉取 AtomGit 全部仓库"
+        );
+        Ok(all)
+    }
+
+    async fn get_repo_details(&self, owner: &str, name: &str) -> anyhow::Result<RepoDetails> {
+        let repo: AtomGitRepo = self
+            .get(&format!("/repos/{owner}/{name}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(repo.into())
+    }
+
+    async fn update_repo_metadata(
+        &self,
+        owner: &str,
+        name: &str,
+        meta: RepoMetadataUpdate,
+    ) -> anyhow::Result<()> {
+        // 载荷依据 openapi/atomgit.json「更新仓库设置」：name 必填、private 为布尔、主页为 homepage。
+        self.client
+            .patch(format!("{}/repos/{owner}/{name}", self.api_root))
+            .header(AUTH_HEADER, format!("Bearer {}", self.token))
+            .json(&json!({
+                "name": name,
+                "description": meta.description,
+                "homepage": meta.website,
+                "private": meta.private,
+            }))
+            .send()
+            .await?
+            .error_for_status()
+            .map_err(|e| anyhow::anyhow!("更新 AtomGit 仓库 {owner}/{name} 元数据失败：{e}"))?;
+        Ok(())
+    }
+
+    async fn repo_exists(&self, owner: &str, name: &str) -> anyhow::Result<bool> {
+        let resp = self.get(&format!("/repos/{owner}/{name}")).send().await?;
+        match resp.status() {
+            StatusCode::OK => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            status => Err(anyhow::anyhow!(
+                "查询 AtomGit 仓库 {owner}/{name} 失败：HTTP {status}"
+            )),
+        }
+    }
+
+    async fn create_repo(
+        &self,
+        owner: &str,
+        name: &str,
+        private: bool,
+        description: &str,
+    ) -> anyhow::Result<()> {
+        let username = self.effective_username().await?;
+        let (url, payload) = if owner == username {
+            (
+                format!("{}/user/repos", self.api_root),
+                json!({
+                    "name": name,
+                    "path": name,
+                    "public": if private { 0 } else { 1 },
+                    "auto_init": false,
+                    "default_branch": "main",
+                    "description": description,
+                }),
+            )
+        } else {
+            (
+                format!("{}/orgs/{}/repos", self.api_root, owner),
+                json!({
+                    "name": name,
+                    "path": name,
+                    "public": if private { 0 } else { 1 },
+                    "auto_init": false,
+                    "default_branch": "main",
+                    "description": description,
+                }),
+            )
+        };
+        self.client
+            .post(url)
+            .header(AUTH_HEADER, format!("Bearer {}", self.token))
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()
+            .map_err(|e| anyhow::anyhow!("创建 AtomGit 仓库 {owner}/{name} 失败：{e}"))?;
+        tracing::info!(owner, name, private, "已在 AtomGit 创建仓库");
+        Ok(())
+    }
+
+    /// 删除仓库：`DELETE /api/v5/repos/{owner}/{repo}`（成功返回 200 + `{}`）。
+    /// 端点形态与 v5 建仓/详情同族，**未经真实实例验证**。
+    async fn delete_repo(&self, owner: &str, name: &str) -> anyhow::Result<()> {
+        let resp = self
+            .client
+            .delete(format!(
+                "{}/repos/{}",
+                self.api_root,
+                super::encode_repo_path(owner, name)
+            ))
+            .header(AUTH_HEADER, format!("Bearer {}", self.token))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(super::status_err_with_body(
+                &format!("删除 AtomGit 仓库 {owner}/{name}"),
+                resp,
+                &[self.token.as_str()],
+            )
+            .await);
+        }
+        tracing::info!(owner, name, "已删除 AtomGit 仓库");
+        Ok(())
+    }
+
+    /// 查询仓库的推送镜像列表。
+    async fn list_push_mirrors(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> anyhow::Result<Vec<PushMirrorInfo>> {
+        let list: Vec<PushMirrorInfo> = self
+            .get(&format!("/repos/{owner}/{repo}/push_remote_mirrors"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(list)
+    }
+
+    /// 创建推送镜像（走网页端内部 API web-api/api/v2，需网页令牌；镜像 URL base64 编码）。
+    ///
+    /// `mirror_url` 为带凭据的目标地址：`https://{user}:{pass}@{host}/{owner}/{repo}.git`。
+    /// 网页令牌从构造时传入的 `web_token` 字段获取（不进 trait 签名）。
+    async fn add_push_mirror(
+        &self,
+        owner: &str,
+        repo: &str,
+        mirror_url: &str,
+        force: bool,
+    ) -> anyhow::Result<()> {
+        use base64::Engine as _;
+        if self.web_token.is_empty() {
+            anyhow::bail!(
+                "未配置网页令牌：请在编辑平台中填写（浏览器 F12 → Network → 复制 web-api 请求的 Authorization 值）"
+            );
+        }
+        acquire_mirror_write_slot().await;
+        // 项目路径编码：/ → %2F。
+        let project_id = format!("{owner}/{repo}").replace('/', "%2F");
+        let url_b64 = base64::engine::general_purpose::STANDARD.encode(mirror_url.as_bytes());
+        // 网页端内部 API：需浏览器 UA 与 Referer/Origin 才能通过 CloudWAF。
+        let resp = self
+            .client
+            .post(format!(
+                "{}/api/v2/projects/{project_id}/push_remote_mirrors",
+                self.web_api_base
+            ))
+            .header(AUTH_HEADER, format!("Bearer {}", self.web_token))
+            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+            .header("Referer", "https://atomgit.com/")
+            .header("Origin", "https://atomgit.com")
+            .json(&json!({
+                "project_id": project_id,
+                "url": url_b64,
+                "force": force,
+            }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            // WAF 拦截（418/403 HTML）与业务错误分别提示。
+            let body = resp.text().await.unwrap_or_default();
+            let brief = body.chars().take(160).collect::<String>();
+            return Err(anyhow::anyhow!(
+                "创建推送镜像失败：HTTP {status}——{}（响应片段：{brief}）",
+                if status.as_u16() == 418 || status == StatusCode::FORBIDDEN {
+                    "可能被 WAF 拦截或网页令牌失效，请重新复制网页令牌"
+                } else {
+                    "请检查参数"
+                }
+            ));
+        }
+        tracing::info!(owner, repo, force, "已在 AtomGit 创建推送镜像");
+        Ok(())
+    }
+
+    /// 删除推送镜像（走网页端内部 API，需网页令牌）。
+    /// `mirror_ref` 为镜像 id 的字符串形式（AtomGit 的删除端点使用数字 id）。
+    async fn delete_push_mirror(
+        &self,
+        owner: &str,
+        repo: &str,
+        mirror_ref: &str,
+    ) -> anyhow::Result<()> {
+        if self.web_token.is_empty() {
+            anyhow::bail!("未配置网页令牌");
+        }
+        let project_id = format!("{owner}/{repo}").replace('/', "%2F");
+        let resp = self
+            .client
+            .delete(format!(
+                "{}/api/v2/projects/{project_id}/push_remote_mirrors/{mirror_ref}",
+                self.web_api_base
+            ))
+            .header(AUTH_HEADER, format!("Bearer {}", self.web_token))
+            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+            .header("Referer", "https://atomgit.com/")
+            .header("Origin", "https://atomgit.com")
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(super::status_err(
+                &format!("删除 AtomGit 推送镜像 {mirror_ref}"),
+                status,
+            ));
+        }
+        tracing::info!(owner, repo, mirror_ref, "已删除 AtomGit 推送镜像");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::providers::GitProvider;
+
+    fn with_web_api(
+        base_url: &str,
+        web_api: &str,
+        token: &str,
+        username: &str,
+        web_token: &str,
+        proxy: Option<&str>,
+        page_limit: u32,
+    ) -> AtomGitProvider {
+        let client = crate::providers::build_client(proxy);
+        AtomGitProvider {
+            client,
+            api_root: normalize_api_root(base_url),
+            web_api_base: web_api.to_string(),
+            token: token.to_string(),
+            web_token: web_token.to_string(),
+            username: username.to_string(),
+            page_limit,
+        }
+    }
+
+    fn repo_json(name: &str, admin: bool) -> String {
+        // 与真实响应一致：可见性为 `private` 布尔字段，归属信息在 `namespace`，权限在单数 `permission`。
+        format!(
+            r#"{{"name":"{name}","path":"{name}","full_name":"jetsung/{name}","namespace":{{"path":"jetsung"}},"permission":{{"admin":{admin},"push":true,"pull":true}},"description":"{name} 描述","private":false,"homepage":"https://atomgit.com/jetsung/{name}","updated_at":"2026-01-02T03:04:05Z"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn fetch_repos_paginates_until_empty_page() {
+        let mut server = mockito::Server::new_async().await;
+        let page1 = server
+            .mock("GET", "/api/v5/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=1&per_page=1$".into()))
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!("[{}]", repo_json("alpha", true)))
+            .expect(1)
+            .create_async()
+            .await;
+        let page2 = server
+            .mock("GET", "/api/v5/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=2&per_page=1$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!("[{}]", repo_json("beta", true)))
+            .expect(1)
+            .create_async()
+            .await;
+        let page3 = server
+            .mock("GET", "/api/v5/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=3&per_page=1$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider =
+            AtomGitProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", "", None, 1);
+        let repos = provider.fetch_repos().await.expect("分页拉取应成功");
+
+        assert_eq!(repos.len(), 2);
+        assert_eq!(repos[0].name, "alpha");
+        assert_eq!(repos[0].owner, "jetsung");
+        assert!(!repos[0].private, "public=1 应解析为非私有");
+        assert_eq!(repos[1].name, "beta");
+        page1.assert_async().await;
+        page2.assert_async().await;
+        page3.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn create_repo_uses_user_endpoint_for_own_namespace() {
+        let mut server = mockito::Server::new_async().await;
+        let create = server
+            .mock("POST", "/api/v5/user/repos")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "name": "demo",
+                "path": "demo",
+                "public": 0,
+                "auto_init": false,
+                "default_branch": "main",
+                "description": "源仓库描述",
+            })))
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("demo", true))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        provider
+            .create_repo("jetsung", "demo", true, "源仓库描述")
+            .await
+            .expect("建仓应成功");
+        create.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn create_repo_uses_org_endpoint_for_other_owner() {
+        let mut server = mockito::Server::new_async().await;
+        let create = server
+            .mock("POST", "/api/v5/orgs/my-org/repos")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "name": "demo",
+                "public": 1,
+                "description": "源仓库描述",
+            })))
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("demo", true))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        provider
+            .create_repo("my-org", "demo", false, "源仓库描述")
+            .await
+            .expect("建仓应成功");
+        create.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn fetch_repos_keeps_only_admin_repos() {
+        let mut server = mockito::Server::new_async().await;
+        let page = server
+            .mock("GET", "/api/v5/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=1&per_page=50$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                "[{}, {}]",
+                repo_json("mine", true),
+                repo_json("theirs", false)
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+        let page2 = server
+            .mock("GET", "/api/v5/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=2&per_page=50$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let repos = provider.fetch_repos().await.expect("拉取应成功");
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].name, "mine");
+        page.assert_async().await;
+        page2.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn repo_exists_handles_404_and_200() {
+        let mut server = mockito::Server::new_async().await;
+        let hit = server
+            .mock("GET", "/api/v5/repos/jetsung/present")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("present", true))
+            .expect(1)
+            .create_async()
+            .await;
+        let miss = server
+            .mock("GET", "/api/v5/repos/jetsung/missing")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        assert!(
+            provider
+                .repo_exists("jetsung", "present")
+                .await
+                .expect("200 应为存在")
+        );
+        assert!(
+            !provider
+                .repo_exists("jetsung", "missing")
+                .await
+                .expect("404 应为不存在")
+        );
+        hit.assert_async().await;
+        miss.assert_async().await;
+    }
+
+    // 删除走 v5 的 repos 路径 + Bearer 头；非 2xx 上抛时须带路径与状态码、且不含裸令牌。
+    #[tokio::test]
+    async fn delete_repo_uses_v5_path_with_bearer_header() {
+        let mut server = mockito::Server::new_async().await;
+        let del = server
+            .mock("DELETE", "/api/v5/repos/jetsung/demo")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        provider
+            .delete_repo("jetsung", "demo")
+            .await
+            .expect("删除应成功");
+        del.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn delete_repo_reports_platform_error() {
+        let mut server = mockito::Server::new_async().await;
+        let del = server
+            .mock("DELETE", "/api/v5/repos/jetsung/demo")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"permission denied"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let text = provider
+            .delete_repo("jetsung", "demo")
+            .await
+            .expect_err("403 应上抛")
+            .to_string();
+        assert!(text.contains("jetsung/demo"), "{text}");
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(text.contains("permission denied"), "{text}");
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        del.assert_async().await;
+    }
+
+    #[test]
+    fn deserializes_real_response_shape() {
+        // 真实响应样本片段：namespace 承载归属，homepage 为仓库页，private 布尔。
+        let body = r#"[{
+            "id": 11200081,
+            "full_name": "jetsung/unidns",
+            "namespace": {"id": 708393, "type": "user", "name": "jetsung", "path": "jetsung"},
+            "path": "unidns",
+            "name": "unidns",
+            "description": "多平台 DNS 记录统一管理系统",
+            "homepage": "https://atomgit.com/jetsung/unidns",
+            "private": false,
+            "updated_at": "2026-10-30T23:39:20.594+08:00"
+        }]"#;
+        let repos: Vec<AtomGitRepo> = serde_json::from_str(body).expect("真实响应应可反序列化");
+        assert_eq!(repos.len(), 1);
+        let summary = RepoSummary::from(repos.into_iter().next().expect("非空"));
+        assert_eq!(summary.owner, "jetsung");
+        assert_eq!(summary.name, "unidns");
+        assert_eq!(summary.full_name, "jetsung/unidns");
+        assert!(!summary.private);
+        assert_eq!(
+            summary.website.as_deref(),
+            Some("https://atomgit.com/jetsung/unidns")
+        );
+    }
+
+    #[tokio::test]
+    async fn update_repo_metadata_sends_spec_payload() {
+        // 依据 openapi/atomgit.json：name 必填、private 布尔、主页为 homepage。
+        let mut server = mockito::Server::new_async().await;
+        let patch = server
+            .mock("PATCH", "/api/v5/repos/jetsung/unidns")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "name": "unidns",
+                "description": "新描述",
+                "homepage": "https://example.com",
+                "private": true,
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("unidns", true))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        provider
+            .update_repo_metadata(
+                "jetsung",
+                "unidns",
+                RepoMetadataUpdate {
+                    description: Some("新描述".into()),
+                    website: Some("https://example.com".into()),
+                    private: true,
+                },
+            )
+            .await
+            .expect("更新应成功");
+        patch.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn add_push_mirror_posts_base64_url_with_browser_headers() {
+        use base64::Engine as _;
+        let mut server = mockito::Server::new_async().await;
+        let mirror_url = "https://jetsung:TOKEN@codeup.aliyun.com/jetsung/jetsung/unidns.git";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(mirror_url.as_bytes());
+        let post = server
+            .mock(
+                "POST",
+                "/api/v2/projects/jetsung%2Funidns/push_remote_mirrors",
+            )
+            .match_header(AUTH_HEADER, "Bearer WEBTOKEN123")
+            .match_header("Referer", "https://atomgit.com/")
+            .match_header("Origin", "https://atomgit.com")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "project_id": "jetsung%2Funidns",
+                "url": b64,
+                "force": true,
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"success": true}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = with_web_api(
+            &server.url(),
+            &server.url(),
+            "abcdefgh1234",
+            "jetsung",
+            "WEBTOKEN123",
+            None,
+            DEFAULT_PAGE_LIMIT,
+        );
+        provider
+            .add_push_mirror("jetsung", "unidns", mirror_url, true)
+            .await
+            .expect("创建镜像应成功");
+        post.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn delete_push_mirror_uses_web_endpoint_with_ref() {
+        let mut server = mockito::Server::new_async().await;
+        let del = server
+            .mock(
+                "DELETE",
+                "/api/v2/projects/jetsung%2Funidns/push_remote_mirrors/5059",
+            )
+            .match_header(AUTH_HEADER, "Bearer WEBTOKEN123")
+            .match_header("Referer", "https://atomgit.com/")
+            .match_header("Origin", "https://atomgit.com")
+            .with_status(200)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = with_web_api(
+            &server.url(),
+            &server.url(),
+            "abcdefgh1234",
+            "jetsung",
+            "WEBTOKEN123",
+            None,
+            DEFAULT_PAGE_LIMIT,
+        );
+        provider
+            .delete_push_mirror("jetsung", "unidns", "5059")
+            .await
+            .expect("删除应成功");
+        del.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn list_push_mirrors_parses_response() {
+        // 实测响应结构：url 明文、force/is_private 布尔、失败次数与时间戳。
+        let body = r#"[{"id":5059,"project_id":11200081,"last_update_at":"","url":"https://codeup.aliyun.com/jetsung/jetsung/unidns.git","number_of_failures":0,"is_private":true,"force":true,"created_at":"2026-11-01T13:51:52+08:00"}]"#;
+        let mut server = mockito::Server::new_async().await;
+        let get = server
+            .mock("GET", "/api/v5/repos/jetsung/unidns/push_remote_mirrors")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let mirrors = provider
+            .list_push_mirrors("jetsung", "unidns")
+            .await
+            .expect("列表应成功");
+        assert_eq!(mirrors.len(), 1);
+        assert_eq!(mirrors[0].id, 5059);
+        assert_eq!(
+            mirrors[0].url,
+            "https://codeup.aliyun.com/jetsung/jetsung/unidns.git"
+        );
+        assert!(mirrors[0].force);
+        assert_eq!(mirrors[0].number_of_failures, 0);
+        get.assert_async().await;
+    }
+
+    #[test]
+    fn normalize_api_root_accepts_both_forms() {
+        assert_eq!(
+            normalize_api_root("https://api.atomgit.com"),
+            "https://api.atomgit.com/api/v5"
+        );
+        assert_eq!(
+            normalize_api_root("https://api.atomgit.com/api/v5"),
+            "https://api.atomgit.com/api/v5"
+        );
+        assert_eq!(
+            normalize_api_root("https://api.atomgit.com/"),
+            "https://api.atomgit.com/api/v5"
+        );
+    }
+
+    #[test]
+    fn debug_never_contains_raw_token() {
+        let provider = AtomGitProvider::new(
+            "https://api.atomgit.com",
+            "abcdefgh1234",
+            "jetsung",
+            "",
+            None,
+        );
+        assert!(!format!("{provider:?}").contains("abcdefgh1234"));
+        assert!(format!("{provider:?}").contains("****1234"));
+    }
+
+    #[test]
+    fn mirror_write_window_allows_five_calls_per_minute() {
+        let window = Duration::from_secs(60);
+        // 未满上限：立即放行。
+        let ages: Vec<Duration> = (0..4u64).map(Duration::from_secs).collect();
+        assert_eq!(mirror_write_wait(&ages, 5, window), None);
+        // 窗口外的过期调用不计入。
+        let stale: Vec<Duration> = (0..6u64).map(|i| window + Duration::from_secs(i)).collect();
+        assert_eq!(mirror_write_wait(&stale, 5, window), None);
+        // 满 5 次：需等到最早一次（age 最大 = 14 秒前）移出窗口。
+        let full: Vec<Duration> = (0..5u64).map(|i| Duration::from_secs(10 + i)).collect();
+        assert_eq!(
+            mirror_write_wait(&full, 5, window),
+            Some(Duration::from_secs(46))
+        );
+        // 临界过期时留出下限，避免空转。
+        let edge: Vec<Duration> = (0..5u64)
+            .map(|i| Duration::from_millis(59_990 + i))
+            .collect();
+        assert_eq!(
+            mirror_write_wait(&edge, 5, window),
+            Some(Duration::from_millis(200))
+        );
+    }
+}
