@@ -167,6 +167,17 @@ pub fn normalize_codeup_target_path(
     }
 }
 
+/// 镜像场景的源仓库标识：优先 URL 路径段（AtomGit 的 `name` 与 `path` 可不同，
+/// 例如 `UniDNS` 与 `unidns`），缺失时回退显示名。
+fn mirror_source_path(repo: &RepoSummary) -> String {
+    let path = repo.path.trim();
+    if path.is_empty() {
+        repo.name.clone()
+    } else {
+        path.to_string()
+    }
+}
+
 /// 镜像目标仓库路径初值：Codeup 的仓库真实路径首段是团队（组织）名，
 /// 只拼两段会得到平台上不存在的地址，故用配置里的团队前缀补全为三段；
 /// 其余平台沿用「用户名/仓库名」。前缀留空时退回两段，不拼出多余的斜杠。
@@ -175,16 +186,56 @@ fn default_mirror_target_path(
     source_owner: &str,
     repo_name: &str,
 ) -> String {
+    // 目标仓库跟随源仓库的当前归属：源仓库转移到其他用户/组织后，未添加镜像的目标行
+    // 必须一起改到新归属（否则仍指向旧归属的同名项目）。源归属缺失时退回目标平台用户名，
+    // 避免拼出 `/.` 这类无效路径。
+    let owner = source_owner.trim().trim_matches('/');
+    let owner = if owner.is_empty() {
+        target.username.trim()
+    } else {
+        owner
+    };
     let prefix = target.team_prefix.trim().trim_matches('/');
     if target.platform_type == PlatformType::Codeup && !prefix.is_empty() {
-        return format!("{prefix}/{source_owner}/{repo_name}");
+        return format!("{prefix}/{owner}/{repo_name}");
     }
-    format!("{}/{}", target.username, repo_name)
+    format!("{owner}/{repo_name}")
 }
 
 /// 镜像目标凭据可用性判定：用户名为空时拼出的克隆地址不含登录名，平台侧推送必然鉴权失败，
 /// 且失败发生在镜像创建成功之后（列表看不出异常，只表现为「永不同步」），因此必须在发请求前拦截。
 /// 各项目默认登录名无可靠依据（GitLab 的 `oauth2`、Codeup/CNB 未证实），不做猜测式补全。
+/// 推送镜像 URL 是否属于该目标平台：主机一致，且路径等于该平台的期望目标路径
+/// （初值随源仓库归属，转移后仍是新归属），或落在平台用户名/团队前缀的命名空间下。
+/// 后者兼容用户手工改过目标路径的情况。
+fn mirror_belongs_to(
+    target: &PlatformEntry,
+    mirror_host: &str,
+    mirror_path: &str,
+    source_owner: &str,
+    repo_name: &str,
+) -> bool {
+    if target.git_host() != mirror_host {
+        return false;
+    }
+    let expected = default_mirror_target_path(target, source_owner, repo_name);
+    if mirror_path == expected {
+        return true;
+    }
+    if target.username.is_empty() {
+        return true;
+    }
+    if mirror_path.split('/').next() == Some(target.username.as_str()) {
+        return true;
+    }
+    if target.platform_type == PlatformType::Codeup {
+        let prefix = target.team_prefix.trim().trim_matches('/');
+        return mirror_path.split('/').nth(1) == Some(target.username.as_str())
+            || (!prefix.is_empty() && mirror_path.split('/').next() == Some(prefix));
+    }
+    false
+}
+
 fn mirror_target_credentials_error(target: &PlatformEntry) -> Option<String> {
     if target.username.trim().is_empty() {
         return Some(format!(
@@ -514,10 +565,10 @@ pub enum AppEvent {
     Notice(String),
     /// 执行中的持续进度提示（sticky toast，直到被结果替换）。
     Progress(String),
-    /// AtomGit 推送镜像列表已加载。
+    /// 推送镜像列表已加载（`repo_path` 为本次请求使用的源仓库项目路径）。
     MirrorsLoaded {
         owner: String,
-        name: String,
+        repo_path: String,
         mirrors: Vec<crate::models::PushMirrorInfo>,
     },
     /// 目标仓库存在性检测结束（不存在时才弹出可见性确认窗）。
@@ -703,6 +754,9 @@ enum RepoEditTab {
 struct RepoEditModal {
     owner: String,
     name: String,
+    /// 镜像场景的源仓库标识：优先仓库 URL 路径（AtomGit 的 name/path 可不同），
+    /// 缺失时回退显示名。非镜像操作用 `name`。
+    source_path: String,
     description: String,
     homepage: String,
     private: bool,
@@ -1237,14 +1291,14 @@ impl MyApp {
             }
             AppEvent::MirrorsLoaded {
                 owner,
-                name,
+                repo_path,
                 mirrors,
             } => {
                 // 仅当编辑弹窗仍指向该仓库时展示。
                 let matches = self
                     .repo_edit_modal
                     .as_ref()
-                    .map(|m| m.owner == owner && m.name == name)
+                    .map(|m| m.owner == owner && m.source_path == repo_path)
                     .unwrap_or(false);
                 if matches {
                     self.push_mirrors_loading = false;
@@ -1254,22 +1308,13 @@ impl MyApp {
                     for m in &mirrors {
                         if let Some((host, path)) = m.parse_target() {
                             let st = lock_state(&self.state);
-                            // host 匹配（git_host 映射后），且 URL 首段（组织/用户名）与
-                            // 平台用户名一致时优先命中；用户名未填时仅按 host 匹配；
-                            // 对 Codeup 平台，三段路径首段为团队组织前缀、次段为用户名，或首段直接为团队前缀/用户名。
-                            if let Some(p) = st.config.platforms.iter().find(|p| {
-                                p.git_host() == host
-                                    && (p.username.is_empty()
-                                        || path.split('/').next() == Some(p.username.as_str())
-                                        || (p.platform_type == PlatformType::Codeup
-                                            && (path.split('/').nth(1)
-                                                == Some(p.username.as_str())
-                                                || (!p.team_prefix.is_empty()
-                                                    && path.split('/').next()
-                                                        == Some(
-                                                            p.team_prefix.trim().trim_matches('/'),
-                                                        )))))
-                            }) {
+                            // 匹配判据见 `mirror_belongs_to`：主机一致，且路径等于该平台的
+                            // 期望目标路径（随源仓库归属），或落在用户名/团队前缀命名空间下。
+                            if let Some(p) =
+                                st.config.platforms.iter().find(|p| {
+                                    mirror_belongs_to(p, &host, &path, &owner, &repo_path)
+                                })
+                            {
                                 // 镜像 ref（删除用）：Gitea/Forgejo 取 remote_name
                                 //（id 恒为 0），AtomGit/GitLab 取数字 id 字符串。
                                 let mirror_ref = m
@@ -1311,7 +1356,10 @@ impl MyApp {
                             if let Some(repos) = st.repos_cache.get_mut(pid)
                                 && let Some(row) = repos
                                     .iter_mut()
-                                    .find(|r| r.owner == owner && r.name == name)
+                                    .find(|r| {
+                                        r.owner == owner
+                                            && (r.path == repo_path || r.name == repo_path)
+                                    })
                             {
                                 row.push_mirrors = mirrors.clone();
                             }
@@ -1784,11 +1832,14 @@ impl MyApp {
             let viewport_width = ui.ctx().viewport_rect().width();
             let toast_min_width = (viewport_width * 0.32).clamp(320.0, 560.0);
             let toast_max_width = (viewport_width * 0.8).clamp(toast_min_width, 980.0);
+            let mut close_clicked = false;
             #[allow(deprecated)] // Id::new 为 0.37 中携带动态内容 id 的唯一构造方式
-            egui::Area::new(egui::Id::new("toast_area"))
+            let toast_shown = egui::Area::new(egui::Id::new("toast_area"))
                 .order(egui::Order::Tooltip)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .interactable(false)
+                // 可交互化：点浮层本体（含消息文本）被浮层吸收、不穿透到底层，
+                // 与拦截层的冻结语义一致（拦截层兜底其余区域）。
+                .interactable(true)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style())
                         .fill(fill)
@@ -1806,10 +1857,56 @@ impl MyApp {
                             );
                         });
                 });
+            // 「✕」关闭钮挂在浮层右上角、半悬出框外（气泡角标式）：egui `Button` 自带的
+            // 浅色填充在深色 toast 上很突兀（用户反馈「白色背景很不直观」，不要改回行内
+            // 按钮），故画完浮层后按其 `right_top()` 用**独立 Area**（同 `Order::Tooltip`、
+            // 后绘制在上）定位并 `painter.circle_filled` 自绘圆形——底色复用该形态的描边
+            // 色、白色「✕」；悬出框外的部分不在浮层矩形内，不独立开 Area 会被 frame 裁剪。
+            let close_diameter = 20.0;
+            let close_center = toast_shown.response.rect.right_top();
+            #[allow(deprecated)] // Id::new 为 0.37 中携带动态内容 id 的唯一构造方式
+            egui::Area::new(egui::Id::new("toast_close_btn"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(close_center - egui::vec2(close_diameter / 2.0, close_diameter / 2.0))
+                .show(ui.ctx(), |ui| {
+                    let (btn_rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(close_diameter, close_diameter),
+                        egui::Sense::click(),
+                    );
+                    ui.painter().circle_filled(
+                        btn_rect.center(),
+                        close_diameter / 2.0,
+                        edge,
+                    );
+                    // 悬停/按下时覆一层淡白作反馈，底色仍随形态。
+                    if resp.hovered() || resp.is_pointer_button_down_on() {
+                        ui.painter().circle_filled(
+                            btn_rect.center(),
+                            close_diameter / 2.0,
+                            egui::Color32::from_white_alpha(38),
+                        );
+                    }
+                    ui.painter().text(
+                        btn_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "✕",
+                        egui::FontId::proportional(12.0),
+                        egui::Color32::WHITE,
+                    );
+                    let resp = resp.on_hover_text("关闭");
+                    if resp.clicked() {
+                        close_clicked = true;
+                    }
+                });
             // 保持重绘以驱动自动消失（sticky 由替换驱动）。
             if !toast.sticky {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            // 「✕」点击在借用 `toast` 的闭包里只能记标记；借用随上方最后一次
+            // 使用结束，这里再清空提示——拦截层与浮层同源，一并消失。
+            if close_clicked {
+                self.toast = None;
             }
         }
     }
@@ -2122,6 +2219,7 @@ impl MyApp {
                                         self.repo_edit_modal = Some(RepoEditModal {
                                             owner: repo.owner.clone(),
                                             name: repo.name.clone(),
+                                            source_path: mirror_source_path(&repo),
                                             description: self.editor.description.clone(),
                                             homepage: self.editor.website.clone(),
                                             private: self.editor.private,
@@ -2129,8 +2227,8 @@ impl MyApp {
                                         });
                                         // 支持推送镜像的平台预加载列表（内部再按能力探测短路）。
                                         let owner = repo.owner.clone();
-                                        let repo_name = repo.name.clone();
-                                        self.dispatch_list_mirrors(owner, repo_name);
+                                        let repo_path = mirror_source_path(&repo);
+                                        self.dispatch_list_mirrors(owner, repo_path);
                                         ui.close();
                                     }
                                     // 「删除」固定排在「编辑」下方，且**只打开二次确认窗**：
@@ -2647,7 +2745,7 @@ impl MyApp {
     }
 
     /// 拉取 AtomGit 仓库的推送镜像列表（编辑弹窗展示用）。
-    fn dispatch_list_mirrors(&mut self, owner: String, repo_name: String) {
+    fn dispatch_list_mirrors(&mut self, owner: String, repo_path: String) {
         let (entry, proxies) = {
             let st = lock_state(&self.state);
             let Some(entry) = st.selected_platform().cloned() else {
@@ -2672,10 +2770,10 @@ impl MyApp {
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             let mirrors =
-                rate_limited!(&tx, || provider.list_push_mirrors(&owner, &repo_name)).await;
+                rate_limited!(&tx, || provider.list_push_mirrors(&owner, &repo_path)).await;
             let _ = tx.send(AppEvent::MirrorsLoaded {
                 owner,
-                name: repo_name,
+                repo_path,
                 mirrors: mirrors.unwrap_or_default(),
             });
         });
@@ -2945,7 +3043,7 @@ impl MyApp {
             .unwrap_or_default();
             let _ = tx.send(AppEvent::MirrorsLoaded {
                 owner: source_owner,
-                name: source_repo,
+                repo_path: source_repo,
                 mirrors,
             });
             match added {
@@ -3004,7 +3102,7 @@ impl MyApp {
             .unwrap_or_default();
             let _ = tx.send(AppEvent::MirrorsLoaded {
                 owner: source_owner,
-                name: source_repo,
+                repo_path: source_repo,
                 mirrors,
             });
             match removed {
@@ -3169,7 +3267,7 @@ impl MyApp {
             // 源仓库网页地址（标签页行「访问」的两种页签目标都由它推导）。
             let repo_url = lock_state(&self.state)
                 .selected_platform()
-                .and_then(|p| p.web_repo_url(&state.owner, &state.name))
+                .and_then(|p| p.web_repo_url(&state.owner, &state.source_path))
                 .or_else(|| {
                     let st = lock_state(&self.state);
                     let pid = st.selected_platform_id.clone()?;
@@ -3178,7 +3276,11 @@ impl MyApp {
                         .and_then(|repos| {
                             repos
                                 .iter()
-                                .find(|r| r.owner == state.owner && r.name == state.name)
+                                .find(|r| {
+                                    r.owner == state.owner
+                                        && (r.path == state.source_path
+                                            || r.name == state.source_path)
+                                })
                                 .and_then(|r| r.web_url.clone())
                         })
                 });
@@ -3203,7 +3305,7 @@ impl MyApp {
                     _ => "/settings",
                 };
                 entry
-                    .web_repo_url(&state.owner, &state.name)
+                    .web_repo_url(&state.owner, &state.source_path)
                     .map(|u| format!("{u}{suffix}"))
             });
 
@@ -3306,8 +3408,8 @@ impl MyApp {
                             ui.strong("推送镜像");
                             if ui.small_button("刷新").clicked() {
                                 let owner = state.owner.clone();
-                                let repo_name = state.name.clone();
-                                self.dispatch_list_mirrors(owner, repo_name);
+                                let repo_path = state.source_path.clone();
+                                self.dispatch_list_mirrors(owner, repo_path);
                             }
                             // 「访问」已上移到标签页行最右（目标随页签）。
                             // 网页令牌由用户在平台表单里从浏览器 F12 复制填入，
@@ -3420,7 +3522,7 @@ impl MyApp {
                                     // 目标路径初值：已有镜像匹配到的路径优先，
                                     // 否则按目标平台的路径约定生成（Codeup 带团队前缀）。
                                     let initial_path =
-                                        default_mirror_target_path(p, &state.owner, &state.name);
+                                        default_mirror_target_path(p, &state.owner, &state.source_path);
                                     let target_path_entry = self
                                         .mirror_targets
                                         .entry(p.id.clone())
@@ -3535,7 +3637,7 @@ impl MyApp {
                                                 .clicked();
                                             if clicked {
                                                 let owner = state.owner.clone();
-                                                let repo = state.name.clone();
+                                                let repo = state.source_path.clone();
                                                 match existing_ref {
                                                     Some(mref) => self.dispatch_remove_mirror(
                                                         p.clone(),
@@ -3956,16 +4058,17 @@ mod tests {
             default_mirror_target_path(&sloppy, "hello", "world"),
             "jetsung/hello/world"
         );
-        // 前缀留空 → 退回两段路径（现状），不出现前导斜杠。
+        // 前缀留空 → 退回两段路径（源归属/仓库名），不出现前导斜杠。
         let blank = entry_of(PlatformType::Codeup, "jetsung", "  ");
         assert_eq!(
             default_mirror_target_path(&blank, "hello", "world"),
-            "jetsung/world"
+            "hello/world"
         );
     }
 
     #[test]
-    fn mirror_target_path_keeps_username_form_elsewhere() {
+    fn mirror_target_path_uses_source_owner_elsewhere() {
+        // 非 Codeup 平台：`<源仓库归属>/<仓库名>`，不吃团队前缀、也不再用目标平台用户名。
         for pt in [
             PlatformType::Gitea,
             PlatformType::Forgejo,
@@ -3975,10 +4078,104 @@ mod tests {
             let e = entry_of(pt, "mirrorsvc", "jetsung");
             assert_eq!(
                 default_mirror_target_path(&e, "hello", "world"),
-                "mirrorsvc/world",
-                "{pt:?} 不应吃团队前缀"
+                "hello/world",
+                "{pt:?} 应跟随源归属且不吃团队前缀"
             );
         }
+    }
+
+    #[test]
+    fn mirror_target_path_falls_back_to_username_without_source_owner() {
+        let e = entry_of(PlatformType::Gitea, "mirrorsvc", "");
+        assert_eq!(
+            default_mirror_target_path(&e, "  ", "world"),
+            "mirrorsvc/world",
+            "源归属缺失时退回目标平台用户名"
+        );
+    }
+
+    #[test]
+    fn mirror_target_path_follows_transferred_source_owner() {
+        // 源仓库从 org1 转移到 org2 后：Codeup 三段路径跟随新归属，
+        // 其余平台的两段路径同样跟随新归属。
+        let codeup = entry_of(PlatformType::Codeup, "jetsung", "jetsung");
+        assert_eq!(
+            default_mirror_target_path(&codeup, "org2", "repo1"),
+            "jetsung/org2/repo1"
+        );
+        let gitea = entry_of(PlatformType::Gitea, "jetsung", "");
+        assert_eq!(
+            default_mirror_target_path(&gitea, "org2", "repo1"),
+            "org2/repo1"
+        );
+    }
+
+    #[test]
+    fn mirror_belongs_to_accepts_source_owner_default() {
+        let github = entry_of(PlatformType::GitHub, "jetsung", "");
+        // 目标行初值跟随源归属：镜像路径与初值相同即命中（`.github` 这类仓库名也要命中）。
+        assert!(mirror_belongs_to(
+            &github,
+            "h.example.com",
+            "flowanvil/.github",
+            "flowanvil",
+            ".github"
+        ));
+        // 用户手工改成目标平台用户名下也命中（兼容旧行为）。
+        assert!(mirror_belongs_to(
+            &github,
+            "h.example.com",
+            "jetsung/.github",
+            "flowanvil",
+            ".github"
+        ));
+        // 主机不同、归属不同都不命中。
+        assert!(!mirror_belongs_to(
+            &github,
+            "gitlab.example.com",
+            "flowanvil/.github",
+            "flowanvil",
+            ".github"
+        ));
+        assert!(!mirror_belongs_to(
+            &github,
+            "h.example.com",
+            "someone/.github",
+            "flowanvil",
+            ".github"
+        ));
+    }
+
+    #[test]
+    fn mirror_belongs_to_handles_codeup_three_segment_paths() {
+        let codeup = entry_of(PlatformType::Codeup, "jetsung", "jetsung");
+        // 三段路径首段为团队前缀、次段为源归属：与初值一致即命中。
+        assert!(mirror_belongs_to(
+            &codeup,
+            "h.example.com",
+            "jetsung/flowanvil/repo1",
+            "flowanvil",
+            "repo1"
+        ));
+        // 团队前缀不同但次段是平台用户名，仍按用户名命中。
+        assert!(mirror_belongs_to(
+            &codeup,
+            "h.example.com",
+            "other/jetsung/repo1",
+            "flowanvil",
+            "repo1"
+        ));
+    }
+
+    #[test]
+    fn mirror_source_path_prefers_url_path_and_falls_back_to_name() {
+        let mut repo = dummy_repo("jetsung/UniDNS", None, false, None);
+        repo.path = "unidns".into();
+        assert_eq!(mirror_source_path(&repo), "unidns");
+        repo.path.clear();
+        assert_eq!(mirror_source_path(&repo), "UniDNS");
+        repo.path = "  ".into();
+        assert_eq!(mirror_source_path(&repo), "UniDNS");
     }
 
     #[test]
@@ -4096,6 +4293,7 @@ mod tests {
         RepoSummary {
             owner: full_name.split('/').next().unwrap_or("").to_string(),
             name: full_name.rsplit('/').next().unwrap_or("").to_string(),
+            path: String::new(),
             full_name: full_name.to_string(),
             description: desc.map(|s| s.to_string()),
             website: None,

@@ -102,6 +102,7 @@ impl From<CnbRepo> for RepoSummary {
         Self {
             owner: r.owner_login(),
             name: r.name.clone(),
+            path: String::new(),
             full_name: if r.path.is_empty() { r.name } else { r.path },
             description: r.description,
             website: None,

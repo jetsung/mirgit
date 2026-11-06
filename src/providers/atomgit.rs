@@ -82,8 +82,14 @@ const DEFAULT_PAGE_LIMIT: u32 = 50;
 /// 内部反序列化用：AtomGit 仓库对象（真实响应中可见性为 `private` 布尔；未知字段一律忽略）。
 #[derive(Debug, Deserialize)]
 struct AtomGitRepo {
+    /// 平台内部数字 id（网页端内部 API 用它寻址项目，路径形式会被 WAF 拦截）。
+    #[serde(default)]
+    id: Option<u64>,
     #[serde(default)]
     name: String,
+    /// 仓库 URL 路径段（可与 `name` 不同，如 `UniDNS` vs `unidns`）。
+    #[serde(default)]
+    path: Option<String>,
     #[serde(default)]
     full_name: String,
     #[serde(default)]
@@ -140,6 +146,34 @@ struct AtomGitPermissions {
     admin: Option<bool>,
 }
 
+/// 仓库归属路径：`full_name` 去掉最后一段（仓库名），保留完整的多级命名空间。
+/// 单段或空串返回 `None`，调用侧据此回退其他来源。
+pub fn owner_from_full_name(full_name: &str) -> Option<String> {
+    let (owner, _) = full_name.rsplit_once('/')?;
+    let owner = owner.trim().trim_matches('/');
+    if owner.is_empty() {
+        None
+    } else {
+        Some(owner.to_string())
+    }
+}
+
+/// 旧缓存归一化：历史版本把创建者写进了 `owner`、把显示名写进了 `name`。
+/// 启动后（刷新之前）也要能正确寻址：`owner` 按 `full_name` 归属修正，
+/// `name` 按 `path`（API 寻址段）修正，避免用创建者/显示名命中 404 或同名旧项目。
+pub fn normalize_cached_repos(repos: &mut [RepoSummary]) {
+    for repo in repos {
+        if !repo.path.is_empty() && repo.name != repo.path {
+            repo.name = repo.path.clone();
+        }
+        if let Some(owner) = owner_from_full_name(&repo.full_name)
+            && repo.owner != owner
+        {
+            repo.owner = owner;
+        }
+    }
+}
+
 impl AtomGitRepo {
     /// 当前令牌是否具有管理权限；权限字段缺失时保守保留。
     fn can_admin(&self) -> bool {
@@ -149,7 +183,21 @@ impl AtomGitRepo {
             .unwrap_or(true)
     }
 
+    /// 仓库归属：优先命名空间路径（仓库真实归属），其次 `full_name` 去掉末段，
+    /// 最后才回退 `owner`。AtomGit 的 `owner` 是仓库创建者，仓库转移到其他用户/组织后
+    /// 它不会变化，因此不能用来寻址或生成镜像目标路径。
     fn owner_login(&self) -> String {
+        if let Some(ns) = &self.namespace
+            && let Some(path) = &ns.path
+        {
+            let path = path.trim().trim_matches('/');
+            if !path.is_empty() {
+                return path.to_string();
+            }
+        }
+        if let Some(owner) = owner_from_full_name(&self.full_name) {
+            return owner;
+        }
         if let Some(owner) = &self.owner
             && let Some(login) = owner
                 .login
@@ -160,20 +208,7 @@ impl AtomGitRepo {
         {
             return login.to_string();
         }
-        if let Some(ns) = &self.namespace
-            && let Some(path) = &ns.path
-        {
-            // 命名空间路径取首段作为 owner。
-            if let Some(first) = path.split('/').next()
-                && !first.is_empty()
-            {
-                return first.to_string();
-            }
-        }
-        self.full_name
-            .split_once('/')
-            .map(|(owner, _)| owner.to_string())
-            .unwrap_or_default()
+        String::new()
     }
 
     fn is_private(&self) -> bool {
@@ -189,9 +224,19 @@ impl From<AtomGitRepo> for RepoSummary {
     fn from(r: AtomGitRepo) -> Self {
         let (website, private, owner, web_url) =
             (r.website(), r.is_private(), r.owner_login(), r.web_url);
+        // 镜像场景按 URL 路径寻址；响应缺失/为空时回退显示名。
+        let path = r
+            .path
+            .clone()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| r.name.clone());
         Self {
             owner,
-            name: r.name,
+            // AtomGit 的 `name` 是显示名（如 `FlowAnvil`），`path` 才是 API 寻址段
+            // （如 `.github`）。`RepoSummary.name` 在全应用里被当作寻址段使用
+            // （详情/更新/删除/建仓），因此这里必须取 `path`，显示走 `full_name`。
+            name: path.clone(),
+            path,
             full_name: r.full_name,
             description: r.description,
             website,
@@ -206,9 +251,15 @@ impl From<AtomGitRepo> for RepoSummary {
 impl From<AtomGitRepo> for RepoDetails {
     fn from(r: AtomGitRepo) -> Self {
         let (website, private, owner) = (r.website(), r.is_private(), r.owner_login());
+        // 与 `RepoSummary` 一致：`name` 用 API 寻址段（`path`），不用显示名。
+        let path = r
+            .path
+            .clone()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| r.name.clone());
         Self {
             owner,
-            name: r.name,
+            name: path,
             full_name: r.full_name,
             description: r.description,
             website,
@@ -314,6 +365,21 @@ impl AtomGitProvider {
         }
         self.current_login().await
     }
+
+    /// 取仓库的平台内部数字 id。网页端内部 API（推送镜像增删）用数字 id 寻址，
+    /// 用 `owner%2Frepo` 路径时，仓库名含点（如 `.github`）会被 CloudWAF 直接拦成
+    /// 418 teapot，数字 id 不受该规则影响。
+    async fn web_project_id(&self, owner: &str, repo: &str) -> anyhow::Result<u64> {
+        let info: AtomGitRepo = self
+            .get(&format!("/repos/{owner}/{repo}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        info.id
+            .ok_or_else(|| anyhow::anyhow!("AtomGit 未返回仓库 {owner}/{repo} 的数字 id"))
+    }
 }
 
 /// 归一化 AtomGit API 根：去尾斜杠、去掉已有 `/api/v5` 后缀后统一补回。
@@ -377,12 +443,25 @@ impl GitProvider for AtomGitProvider {
         name: &str,
         meta: RepoMetadataUpdate,
     ) -> anyhow::Result<()> {
+        // `name` 参数是 API 寻址段（`path`）。载荷里的 `name` 是仓库显示名，二者可不同
+        // （如 `FlowAnvil` 与 `.github`）；先取一次详情，避免编辑描述时把显示名改掉。
+        // 详情取不到时退回寻址段——最坏情况只是显示名变成路径段，不影响寻址。
+        let display_name = match self.get(&format!("/repos/{owner}/{name}")).send().await {
+            Ok(resp) if resp.status().is_success() => resp
+                .json::<AtomGitRepo>()
+                .await
+                .ok()
+                .map(|r| r.name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| name.to_string()),
+            _ => name.to_string(),
+        };
         // 载荷依据 openapi/atomgit.json「更新仓库设置」：name 必填、private 为布尔、主页为 homepage。
         self.client
             .patch(format!("{}/repos/{owner}/{name}", self.api_root))
             .header(AUTH_HEADER, format!("Bearer {}", self.token))
             .json(&json!({
-                "name": name,
+                "name": display_name,
                 "description": meta.description,
                 "homepage": meta.website,
                 "private": meta.private,
@@ -510,8 +589,9 @@ impl GitProvider for AtomGitProvider {
             );
         }
         acquire_mirror_write_slot().await;
-        // 项目路径编码：/ → %2F。
-        let project_id = format!("{owner}/{repo}").replace('/', "%2F");
+        // 网页端内部 API 用**数字 project id** 寻址：路径形式（`owner%2Frepo`）在仓库名含点
+        // （如 `.github`）时会被 CloudWAF 直接拦成 418，数字 id 不受影响。
+        let project_id = self.web_project_id(owner, repo).await?;
         let url_b64 = base64::engine::general_purpose::STANDARD.encode(mirror_url.as_bytes());
         // 网页端内部 API：需浏览器 UA 与 Referer/Origin 才能通过 CloudWAF。
         let resp = self
@@ -560,7 +640,7 @@ impl GitProvider for AtomGitProvider {
         if self.web_token.is_empty() {
             anyhow::bail!("未配置网页令牌");
         }
-        let project_id = format!("{owner}/{repo}").replace('/', "%2F");
+        let project_id = self.web_project_id(owner, repo).await?;
         let resp = self
             .client
             .delete(format!(
@@ -664,6 +744,86 @@ mod tests {
         page1.assert_async().await;
         page2.assert_async().await;
         page3.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn fetch_repos_exposes_repo_path_with_name_fallback() {
+        let mut server = mockito::Server::new_async().await;
+        let page1 = server
+            .mock("GET", "/api/v5/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=1&per_page=1$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"[
+                    {"name":"UniDNS","path":"unidns","full_name":"jetsung/UniDNS","namespace":{"path":"jetsung"},"permission":{"admin":true}},
+                    {"name":"legacy","full_name":"jetsung/legacy","namespace":{"path":"jetsung"},"permission":{"admin":true}}
+                ]"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let page2 = server
+            .mock("GET", "/api/v5/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=2&per_page=1$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider =
+            AtomGitProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", "", None, 1);
+        let repos = provider.fetch_repos().await.expect("分页拉取应成功");
+
+        assert_eq!(repos.len(), 2);
+        // AtomGit 的 `name` 是显示名（`UniDNS`），`path` 才是 API 寻址段（`unidns`）；
+        // `RepoSummary.name` 全应用当寻址段用，必须取 path。
+        assert_eq!(repos[0].name, "unidns", "寻址段取响应 path");
+        assert_eq!(repos[0].path, "unidns", "URL 路径取响应 path");
+        assert_eq!(repos[1].name, "legacy");
+        assert_eq!(repos[1].path, "legacy", "缺 path 时回退 name");
+        page1.assert_async().await;
+        page2.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn get_repo_details_addresses_path_not_display_name() {
+        // 真实响应：`name` 是显示名 `FlowAnvil`，`path` 才是 `/.github`；
+        // 详情必须按 path 寻址，否则 404（用户实测报障）。
+        let mut server = mockito::Server::new_async().await;
+        let detail = server
+            .mock("GET", "/api/v5/repos/flowanvil/.github")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"name":"FlowAnvil","path":".github","full_name":"flowanvil/.github","namespace":{"path":"flowanvil"},"permission":{"admin":true}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let details = provider
+            .get_repo_details("flowanvil", ".github")
+            .await
+            .expect("按 path 寻址应成功");
+        assert_eq!(details.name, ".github", "详情 name 取寻址段");
+        assert_eq!(details.full_name, "flowanvil/.github");
+        detail.assert_async().await;
+    }
+
+    #[test]
+    fn summary_name_uses_path_when_display_name_differs() {
+        let body = r#"[{"name":"FlowAnvil","path":".github","full_name":"flowanvil/.github","namespace":{"path":"flowanvil"},"permission":{"admin":true}}]"#;
+        let repos: Vec<AtomGitRepo> = serde_json::from_str(body).expect("应可反序列化");
+        let summary = RepoSummary::from(repos.into_iter().next().expect("非空"));
+        assert_eq!(summary.name, ".github", "name 是寻址段");
+        assert_eq!(summary.path, ".github");
+        assert_eq!(summary.full_name, "flowanvil/.github", "展示仍用完整路径");
+        assert_eq!(summary.owner, "flowanvil");
     }
 
     #[tokio::test]
@@ -865,10 +1025,122 @@ mod tests {
         );
     }
 
+    #[test]
+    fn owner_follows_namespace_not_creator() {
+        // 真实响应里 `owner` 是创建者：仓库转移到组织后它不变，归属要看 `namespace.path`。
+        let body = r#"[{
+            "name": "repo1",
+            "path": "repo1",
+            "full_name": "org2/repo1",
+            "owner": {"login": "creator"},
+            "namespace": {"path": "org2", "name": "Org2"},
+            "permission": {"admin": true}
+        }]"#;
+        let repos: Vec<AtomGitRepo> = serde_json::from_str(body).expect("应可反序列化");
+        let summary = RepoSummary::from(repos.into_iter().next().expect("非空"));
+        assert_eq!(summary.owner, "org2", "归属取命名空间，不取创建者");
+        assert_eq!(summary.full_name, "org2/repo1");
+    }
+
+    #[test]
+    fn nested_namespace_owner_keeps_all_segments() {
+        let body = r#"[{
+            "name": "repo1",
+            "path": "repo1",
+            "full_name": "group/sub/repo1",
+            "namespace": {"path": "group/sub"},
+            "permission": {"admin": true}
+        }]"#;
+        let repos: Vec<AtomGitRepo> = serde_json::from_str(body).expect("应可反序列化");
+        let summary = RepoSummary::from(repos.into_iter().next().expect("非空"));
+        assert_eq!(summary.owner, "group/sub", "多级命名空间不得截断为首段");
+    }
+
+    #[test]
+    fn missing_namespace_falls_back_to_full_name() {
+        let body = r#"[{
+            "name": "repo1",
+            "path": "repo1",
+            "full_name": "org2/repo1",
+            "owner": {"login": "creator"},
+            "permission": {"admin": true}
+        }]"#;
+        let repos: Vec<AtomGitRepo> = serde_json::from_str(body).expect("应可反序列化");
+        let summary = RepoSummary::from(repos.into_iter().next().expect("非空"));
+        assert_eq!(summary.owner, "org2", "缺命名空间时按 full_name 归属");
+    }
+
+    #[test]
+    fn personal_namespace_owner_unchanged() {
+        let body = r#"[{
+            "name": "unidns",
+            "path": "unidns",
+            "full_name": "jetsung/unidns",
+            "owner": {"login": "jetsung"},
+            "namespace": {"path": "jetsung"},
+            "permission": {"admin": true}
+        }]"#;
+        let repos: Vec<AtomGitRepo> = serde_json::from_str(body).expect("应可反序列化");
+        let summary = RepoSummary::from(repos.into_iter().next().expect("非空"));
+        assert_eq!(summary.owner, "jetsung");
+    }
+
+    fn summary(owner: &str, full_name: &str) -> RepoSummary {
+        RepoSummary {
+            owner: owner.to_string(),
+            name: full_name
+                .rsplit('/')
+                .next()
+                .unwrap_or(full_name)
+                .to_string(),
+            path: String::new(),
+            full_name: full_name.to_string(),
+            description: None,
+            website: None,
+            private: false,
+            web_url: None,
+            push_mirrors: Vec::new(),
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn normalize_cached_repos_fixes_owner_and_addressing_name() {
+        let mut repos = vec![
+            summary("creator", "org2/repo1"),
+            summary("creator", "group/sub/repo1"),
+            summary("jetsung", "jetsung/UniDNS"),
+            summary("creator", "single"),
+            summary("creator", ""),
+        ];
+        // 旧缓存把显示名写进 name；path 才是寻址段。
+        repos[0].name = "Repo One".into();
+        repos[0].path = "repo1".into();
+        normalize_cached_repos(&mut repos);
+        assert_eq!(repos[0].name, "repo1", "寻址段按 path 修正");
+        assert_eq!(repos[0].owner, "org2", "旧缓存按 full_name 归属修正");
+        assert_eq!(repos[1].owner, "group/sub", "多级归属完整保留");
+        assert_eq!(repos[2].owner, "jetsung", "已一致时不变");
+        assert_eq!(
+            repos[3].owner, "creator",
+            "单段 full_name 无法推导，保持原值"
+        );
+        assert_eq!(repos[4].owner, "creator", "空 full_name 保持原值");
+    }
+
     #[tokio::test]
     async fn update_repo_metadata_sends_spec_payload() {
         // 依据 openapi/atomgit.json：name 必填、private 布尔、主页为 homepage。
         let mut server = mockito::Server::new_async().await;
+        // 更新前会先取详情拿显示名（载荷 name 是显示名，不是寻址段）。
+        let detail = server
+            .mock("GET", "/api/v5/repos/jetsung/unidns")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("unidns", true))
+            .expect(1)
+            .create_async()
+            .await;
         let patch = server
             .mock("PATCH", "/api/v5/repos/jetsung/unidns")
             .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
@@ -898,6 +1170,52 @@ mod tests {
             )
             .await
             .expect("更新应成功");
+        detail.assert_async().await;
+        patch.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn update_repo_metadata_uses_display_name_in_payload() {
+        // `name` 是显示名（FlowAnvil），`path` 是寻址段（.github）：
+        // URL 必须用 path，载荷必须用显示名，否则会改掉仓库显示名。
+        let mut server = mockito::Server::new_async().await;
+        let detail = server
+            .mock("GET", "/api/v5/repos/flowanvil/.github")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"name":"FlowAnvil","path":".github","full_name":"flowanvil/.github","namespace":{"path":"flowanvil"}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let patch = server
+            .mock("PATCH", "/api/v5/repos/flowanvil/.github")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "name": "FlowAnvil",
+                "description": "新描述",
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        provider
+            .update_repo_metadata(
+                "flowanvil",
+                ".github",
+                RepoMetadataUpdate {
+                    description: Some("新描述".into()),
+                    website: None,
+                    private: false,
+                },
+            )
+            .await
+            .expect("更新应成功");
+        detail.assert_async().await;
         patch.assert_async().await;
     }
 
@@ -907,16 +1225,24 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let mirror_url = "https://jetsung:TOKEN@codeup.aliyun.com/jetsung/jetsung/unidns.git";
         let b64 = base64::engine::general_purpose::STANDARD.encode(mirror_url.as_bytes());
-        let post = server
-            .mock(
-                "POST",
-                "/api/v2/projects/jetsung%2Funidns/push_remote_mirrors",
+        // 网页端内部 API 用数字 project id 寻址（路径形式会被 WAF 拦）。
+        let detail = server
+            .mock("GET", "/api/v5/repos/jetsung/unidns")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"id":12345,"name":"unidns","path":"unidns","full_name":"jetsung/unidns","namespace":{"path":"jetsung"},"permission":{"admin":true}}"#,
             )
+            .expect(1)
+            .create_async()
+            .await;
+        let post = server
+            .mock("POST", "/api/v2/projects/12345/push_remote_mirrors")
             .match_header(AUTH_HEADER, "Bearer WEBTOKEN123")
             .match_header("Referer", "https://atomgit.com/")
             .match_header("Origin", "https://atomgit.com")
             .match_body(mockito::Matcher::PartialJson(json!({
-                "project_id": "jetsung%2Funidns",
+                "project_id": 12345,
                 "url": b64,
                 "force": true,
             })))
@@ -940,17 +1266,25 @@ mod tests {
             .add_push_mirror("jetsung", "unidns", mirror_url, true)
             .await
             .expect("创建镜像应成功");
+        detail.assert_async().await;
         post.assert_async().await;
     }
 
     #[tokio::test]
     async fn delete_push_mirror_uses_web_endpoint_with_ref() {
         let mut server = mockito::Server::new_async().await;
-        let del = server
-            .mock(
-                "DELETE",
-                "/api/v2/projects/jetsung%2Funidns/push_remote_mirrors/5059",
+        let detail = server
+            .mock("GET", "/api/v5/repos/jetsung/unidns")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"id":12345,"name":"unidns","path":"unidns","full_name":"jetsung/unidns","namespace":{"path":"jetsung"},"permission":{"admin":true}}"#,
             )
+            .expect(1)
+            .create_async()
+            .await;
+        let del = server
+            .mock("DELETE", "/api/v2/projects/12345/push_remote_mirrors/5059")
             .match_header(AUTH_HEADER, "Bearer WEBTOKEN123")
             .match_header("Referer", "https://atomgit.com/")
             .match_header("Origin", "https://atomgit.com")
@@ -973,7 +1307,56 @@ mod tests {
             .delete_push_mirror("jetsung", "unidns", "5059")
             .await
             .expect("删除应成功");
+        detail.assert_async().await;
         del.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn add_push_mirror_uses_numeric_project_id_for_dotted_repo() {
+        // 仓库名含点（`.github`）时，路径形式的 web-api 地址会被 CloudWAF 拦成 418；
+        // 必须改用数字 project id 寻址。
+        use base64::Engine as _;
+        let mut server = mockito::Server::new_async().await;
+        let mirror_url = "https://jetsung:TOKEN@github.com/flowanvil/.github.git";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(mirror_url.as_bytes());
+        let detail = server
+            .mock("GET", "/api/v5/repos/flowanvil/.github")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"id":11305867,"name":"FlowAnvil","path":".github","full_name":"flowanvil/.github","namespace":{"path":"flowanvil"},"permission":{"admin":true}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let post = server
+            .mock("POST", "/api/v2/projects/11305867/push_remote_mirrors")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "project_id": 11305867,
+                "url": b64,
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"success": true}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = with_web_api(
+            &server.url(),
+            &server.url(),
+            "abcdefgh1234",
+            "jetsung",
+            "WEBTOKEN123",
+            None,
+            DEFAULT_PAGE_LIMIT,
+        );
+        provider
+            .add_push_mirror("flowanvil", ".github", mirror_url, false)
+            .await
+            .expect("点号仓库名也应能创建镜像");
+        detail.assert_async().await;
+        post.assert_async().await;
     }
 
     #[tokio::test]

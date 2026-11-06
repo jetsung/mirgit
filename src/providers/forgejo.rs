@@ -122,6 +122,7 @@ impl From<GiteaRepo> for RepoSummary {
         Self {
             owner: r.owner_login(),
             name: r.name,
+            path: String::new(),
             full_name: r.full_name,
             description: r.description,
             website: r.website,

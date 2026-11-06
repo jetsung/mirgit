@@ -102,6 +102,21 @@ UI 摆放约定，以及**新增平台 provider 的标准清单**。
   **下限**防短提示被拆成窄窄两三行，**上限**防长错误用 `TextWrapMode::Extend` 单行延伸时
   一路撑出屏幕外（右边框与折行都看不见，用户正是于此反馈「一行塞完」）。
   `AppEvent::Progress` 走 `show_toast_sticky`（长消息保持显示，直到后续结果事件顶替）。
+  **手动关闭（「✕」圆钮）**：三形态（成功/错误/sticky）一律在浮层**右上角**悬挂圆形关闭钮
+  ——**半悬出框外**（圆心 = 浮层矩形 `right_top()`）、深色底（复用该形态的描边色）+ 白色「✕」、
+  悬停提示「关闭」、悬停/按下覆一层淡白提亮。**不用 egui `Button` 放行内**：Button 自带浅色
+  填充在深色 toast 上很突兀（用户反馈「白色背景很不直观」，不要改回去），故画完浮层后按
+  `Area::show` 返回的 `response.rect.right_top()` 用**独立 Area**（同 `Order::Tooltip`、
+  后绘制在上）`fixed_pos` 定位并 `painter.circle_filled` 自绘；悬出框外的部分不在浮层矩形内，
+  不用独立 Area 会被 frame 裁剪。消息文本保持单个 `ui.label`（Wrap + min/max 宽度不变）。
+  `toast_area` 仍须 `interactable(true)`：点浮层本体（含消息文本）被浮层吸收不穿透，
+  与拦截层冻结语义一致。
+  **点击处理必须经局部 bool 中转**：按钮与浮层绘制都处于 `if let Some(toast) = &self.toast`
+  的借用中，闭包内只记 `close_clicked = true`；且 `request_repaint_after` 块（toast 的最后
+  使用点）要在清空判断**之前**，随后才 `if close_clicked { self.toast = None; }`（NLL 借用已
+  结束），闭包内直接写 `self` 即 E0506。拦截层与浮层同源（都看 `toast.is_some()`），
+  手动关闭即一并消失，**不得为按钮给拦截层开任何豁口**；
+  提前关闭 sticky 只失去「执行中」视觉反馈，后台任务与后续结果提示照常。
 - **弹出窗体**（添加/编辑平台、代理管理、关于、平台删除确认、仓库删除确认、仓库信息编辑）：
   - **编辑模式“平台类型”只读**（改类型与既有 URL/令牌冲突，需删除重建）；添加模式为下拉可选。
   - 一律使用 **egui `Modal` 容器**：自带居中锚点（每次打开相对主窗体居中）、半透明 backdrop
@@ -168,11 +183,19 @@ UI 摆放约定，以及**新增平台 provider 的标准清单**。
     egui 的 disabled visuals 变暗（`Ui::disable()` 只改 `override_text_color`，而 atom 自带的
     颜色优先），否则不可点的按钮看起来仍可点。不改 `fill`：自填色块要为深浅两主题各挑一色并
     处理 hover/active 三态，回归面远大于只换前景色。
-    `body` 每行先 `mirror_targets.entry(..).or_insert_with(|| default_mirror_target_path(p, &state.owner, &state.name))`
+    `body` 每行先 `mirror_targets.entry(..).or_insert_with(|| default_mirror_target_path(p, &state.owner, &state.source_path))`
     初始化路径，使每行都可直接编辑。**路径初值按平台分叉**（`default_mirror_target_path`，
     `app.rs` 顶部与 `split_repo_path` 相邻）：Codeup 用 `<团队前缀>/<源owner>/<仓库名>`
     三段（平台真实路径首段是团队名，两段地址不存在；前缀取 `PlatformEntry::team_prefix`，
-    **留空退回两段**，绝不拼出前导/尾随斜杠），其余平台仍为 `<用户名>/<仓库名>`；
+    **留空退回两段**，绝不拼出前导/尾随斜杠），其余平台为 `<源仓库归属>/<源仓库路径段>`
+    （**目标行跟随源仓库转移**，不再固定用目标平台用户名；源归属为空时才退回目标用户名）；
+    **源仓库路径段取 `RepoEditModal.source_path`**（`mirror_source_path`：AtomGit 响应 `path` 优先、
+    缺失回退 `name`；其他平台 `path` 为空，等价于 `name`）。AtomGit 的 `name` 与 `path` 可不同
+    （`UniDNS`/`unidns`），用 `name` 建镜像仓库会生成以该名字作为域名的仓库，故镜像相关的
+    目标路径、镜像 URL、推送镜像 list/add/delete 的源项目标识、源仓库网页地址与镜像设置页 URL
+    全部用 `source_path`；`MirrorsLoaded { owner, repo_path }` 按 `source_path` 匹配弹窗，
+    缓存回写按 `row.path == repo_path || row.name == repo_path` 命中行。
+    仓库标题、详情、元数据更新与删除等非镜像操作仍用 `name`；
     这一份值同时喂「添加」的 `mirror_url`、「创建」的 `split_repo_path`（末段为仓库名，
     其余全为 owner，天然支持三段）、「访问」的 `web_repo_url`、以及 `mirror_exists_for` 去重，
     **不得在下游各自重新拼**；`split_repo_path` 已有三段拆分单测，改公式时别动它；
@@ -202,10 +225,13 @@ UI 摆放约定，以及**新增平台 provider 的标准清单**。
     **发起创建前的重复判定**：`mirror_exists_for(target, path)` 先查 `mirror_matched`，
     再对 `push_mirrors` 逐条用 `parse_target()` 复核「主机名一致 + 路径相同或首段等于该平台用户名」，
     命中则只提示「已存在，无需重复创建」不发请求。
-    **已有镜像的匹配判据在 `PushMirrorInfo::parse_target()`**：URL 的 authority 段必须先
-    `rsplit('@').next()` **剥掉 `user:token@` 凭据**再与 `PlatformEntry::git_host()` 比较——
-    创建时写入的就是带凭据的克隆 URL，漏掉这一步会让任何已存在镜像永不匹配（`mirror_matched`
-    全空 → 每次点「添加」都重复创建并白吃每分钟限额）。
+     **已有镜像的匹配判据是 `PushMirrorInfo::parse_target()` + `mirror_belongs_to()`**：URL 的
+     authority 段必须先 `rsplit('@').next()` **剥掉 `user:token@` 凭据**再与
+     `PlatformEntry::git_host()` 比较——创建时写入的就是带凭据的克隆 URL，漏掉这一步会让任何
+     已存在镜像永不匹配（`mirror_matched` 全空 → 每次点「添加」都重复创建并白吃每分钟限额）。
+     主机一致后，路径**等于该平台的期望目标路径**（`default_mirror_target_path`，随源仓库归属）
+     即命中；只按「首段等于平台用户名」判会让跟随源归属的目标行（如 `flowanvil/.github` 对
+     username=`jetsung` 的 GitHub）永远显示「添加」。用户名/团队前缀命名空间作为兼容条件保留。
     弹窗列表尚未加载（或加载失败）时，同一判定再退一层：用 `st.repos_cache` 中该仓库的
     `push_mirrors` 快照按同样规则比对（`mirror_exists_for` 内完成，不写回 `mirror_matched`）。
     **单次操作执行期间锁定弹窗**：`mirror_applying` 为真时在 `draw_repo_edit_modal` 末尾
@@ -278,7 +304,7 @@ UI 摆放约定，以及**新增平台 provider 的标准清单**。
      镜像推送的用户名取自此字段，留空会被 `dispatch_add_mirror` 的
      `mirror_target_credentials_error` 前置拦截并提示补填，按钮不禁用）
   6. 团队前缀（**仅 Codeup 显示**，可留空：镜像目标路径/建仓路径的首段组织-团队名；
-     留空时 `default_mirror_target_path` 退回 `<用户名>/<仓库名>`，不拼空段）
+     留空时 `default_mirror_target_path` 退回 `<源仓库归属>/<仓库名>`，不拼空段）
   7. 令牌（password 框）
   8. 网页令牌（仅 AtomGit 显示；**唯一取法是浏览器 F12 从 web-api 请求头复制后粘贴**——
      应用内不做 OAuth 授权、不监听本地回调，镜像页签也没有「登录采集令牌」按钮）
@@ -366,13 +392,14 @@ UI 摆放约定，以及**新增平台 provider 的标准清单**。
 | --- | --- | --- | --- | --- | --- | --- |
 | Gitea/Forgejo | `gitea`/`forgejo` | `Authorization: token <t>` | 用户配置（如 `…/api/v1`） | `/api/v1/user/repos` 或 `/api/v1/orgs/{o}/repos` | `DELETE /api/v1/repos/{owner}/{repo}`（204；**端点形态推导，未实测**） | 同一实现；**推送镜像创建必带 `interval`（本项目恒发 `"0"` = 不进周期队列）+ `sync_on_commit` 恒真，勿再透传 AtomGit 的 `force` 概念**（漏 `interval` 必 400，两者皆假会得到永不推送的镜像） |
 | GitHub | `github` | `Authorization: token <t>` + `Accept: application/vnd.github.v3+json` | `https://api.github.com` | `/user/repos` 或 `/orgs/{o}/repos` | `DELETE /repos/{owner}/{repo}`（需 `delete_repo` scope；改名后回 307 须跟随；**未实测**） | GHE 补 `/api/v3` |
-| AtomGit | `atomgit` | `Authorization: Bearer <t>` | `https://api.atomgit.com/api/v5` | `/api/v5/user/repos` 或 `/api/v5/orgs/{o}/repos` | `DELETE /api/v5/repos/{owner}/{repo}`（**已实测有效**） | 建仓载荷 `public` 为数字；**更新载荷 `name` 必填、`private` 布尔、主页为 `homepage`**；推送镜像列表 `GET /repos/{o}/{r}/push_remote_mirrors`（**创建/删除走 `web-api/api/v2` + 网页令牌**，网页令牌**只能由用户从 F12 复制填入**，provider 内不留 OAuth 授权/换令牌代码；镜像 URL 为 base64 的带凭据目标地址） |
+| AtomGit | `atomgit` | `Authorization: Bearer <t>` | `https://api.atomgit.com/api/v5` | `/api/v5/user/repos` 或 `/api/v5/orgs/{o}/repos` | `DELETE /api/v5/repos/{owner}/{repo}`（**已实测有效**） | 建仓载荷 `public` 为数字；**更新载荷 `name` 必填、`private` 布尔、主页为 `homepage`**；推送镜像列表 `GET /repos/{o}/{r}/push_remote_mirrors`（**创建/删除走 `web-api/api/v2` + 网页令牌**，网页令牌**只能由用户从 F12 复制填入**，provider 内不留 OAuth 授权/换令牌代码；镜像 URL 为 base64 的带凭据目标地址）；**网页端内部 API 的项目寻址必须用数字 id**（`/api/v2/projects/{id}/…`，载荷 `project_id` 也是数字，id 取 `GET /repos/{o}/{r}` 的 `id`）——路径形式 `{owner}%2F{repo}` 在仓库名含点（如 `.github`）时会被 CloudWAF 拦成 **418 teapot**；**`name` 是显示名（如 `FlowAnvil`）、`path` 才是 API 寻址段（如 `.github`）：所有按仓库寻址的端点（详情/更新/删除/推送镜像）与网页地址一律用 `path`（缺失回退 `name`），`RepoSummary.name`/`RepoDetails.name` 也存 `path`**（用显示名会 404）；**更新载荷的 `name` 字段是显示名**，provider 先 GET 详情取回显示名再 PATCH，避免把显示名改成路径段；**归属一律取 `namespace.path`（`full_name` 首段），`owner.login` 是创建者——仓库转移到其他用户/组织后它不变，不得用于寻址或镜像目标初值**（用创建者路径可能命中同名的旧项目）；旧缓存启动时按 `full_name` 归一化 owner、按 `path` 归一化 name，刷新后写回 |
 | CNB | `cnb` | `Authorization: <t>`（无前缀）+ `Accept: application/vnd.cnb.api+json` | `https://api.cnb.cool` | `/{owner}/-/repos` | `DELETE /{owner}/{repo}`（**无 `/-/`**；**必带 `x-cnb-identity-ticket`，空值也要发**；scope 不足回 **401** `detail` 而非 403；需 `repo-delete:rw`；**删除受组织「危险操作 → 允许通过 Open API 删除组织下资源」管控，默认关闭**，开关页见 `group_control_url`；实现按官方 curl 形态保留，开启后即生效） | 列表 `/{owner}/-/repos` |
 | Codeup | `codeup` | `x-yunxiao-token: <t>` + `Referer`/`Origin: https://codeup.aliyun.com` | `https://openapi-rdc.aliyuncs.com` | `/oapi/v1/codeup/organizations/{orgId}/repositories` | `DELETE /oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}`（**内部 id**；2xx 还要 `result==true`；**未实测**） | 三步：组织→群组→建仓（**多段 owner 未命中群组即报错**，不带空 `namespace_id`）；**更新用 PUT** `/repositories/{repoId}`（PATCH 404）；仓库列表为直接数组；**不能作为推送镜像的载体**（其仓库无镜像配置能力，provider 三条镜像操作直接拒绝），但**可作为其他平台仓库的镜像目标**；镜像路径首段用平台条目的「团队前缀」补全 |
 | GitLab | `gitlab` | `PRIVATE-TOKEN: <t>` | `https://gitlab.com/api/v4` | `/api/v4/projects`（owner≠用户名时经 `/namespaces?search=` 取 namespace_id） | `DELETE /api/v4/projects/{url-encoded path}`（**202 即成功**，进回收站；需 `api` scope + Owner；**未实测**） | 列表用 `min_access_level=40` 服务端过滤；路径参数 `/` 编码 `%2F`；**令牌需 `api` scope**（只读 scope 会导致写操作 403） |
 
 ## 未实现 / 待验证清单
 
+- **AtomGit 的 `owner` 是创建者**：真实响应 `owner.login` 与 `namespace.path` 可不同（如 `servless/filetas` 的 `owner.login=jetsung`），仓库转移后前者不变；归属一律取 `namespace.path`，缺失时取 `full_name` 去掉末段。已用只读探测确认 `/repos/{namespace}/{path}` 的详情与推送镜像列表端点均可用（`/repos/{creator}/{path}` 可能命中同名旧项目）。
 - CNB 的列表端点已实测（`/user/repos`），详情/更新端点为**推导假设**（实测 `/{owner}/{repo}` 路由
   存在，403 为令牌 scope 缺 `repo-basic-info:r`）；Codeup 建仓载荷为推导、**更新端点已实测（PUT）**。
 - **令牌 scope 是常见故障源**：CNB 需 `repo-basic-info:r` 等；GitLab 需 `api`（写操作）；

@@ -169,6 +169,7 @@ mod tests {
         vec![RepoSummary {
             owner: "alice".into(),
             name: id.into(),
+            path: String::new(),
             full_name: format!("alice/{id}"),
             description: Some("描述".into()),
             website: None,

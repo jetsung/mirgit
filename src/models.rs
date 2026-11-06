@@ -238,8 +238,13 @@ impl PushMirrorInfo {
 pub struct RepoSummary {
     /// 归属者（用户或组织）登录名。
     pub owner: String,
-    /// 仓库名。
+    /// 仓库名（展示名）。
     pub name: String,
+    /// 仓库 URL 路径段（AtomGit 的 `name` 与 `path` 可不同，如 `UniDNS` vs `unidns`）。
+    /// 仅 AtomGit 填充（缺失时回退 `name`）；其他平台为空，消费侧回退 `name`。
+    /// 旧缓存无此字段时反序列化为空串。
+    #[serde(default)]
+    pub path: String,
     /// `owner/name` 全名。
     pub full_name: String,
     /// 描述。
@@ -278,6 +283,7 @@ impl From<&RepoDetails> for RepoSummary {
         Self {
             owner: d.owner.clone(),
             name: d.name.clone(),
+            path: String::new(),
             full_name: d.full_name.clone(),
             description: d.description.clone(),
             website: d.website.clone(),
@@ -608,6 +614,14 @@ mod tests {
             PlatformType::Gitea,
         );
         assert_eq!(gitea.group_control_url("alice"), None);
+    }
+
+    #[test]
+    fn repo_summary_without_path_defaults_to_empty() {
+        // 旧缓存（新增 path 字段之前写入）缺少该字段时仍应可反序列化。
+        let json = r#"{"owner":"alice","name":"demo","full_name":"alice/demo","description":null,"website":null,"private":false,"updated_at":null}"#;
+        let summary: RepoSummary = serde_json::from_str(json).expect("旧缓存应可反序列化");
+        assert_eq!(summary.path, "");
     }
 
     #[test]

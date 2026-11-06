@@ -118,6 +118,7 @@ impl From<CodeupRepo> for RepoSummary {
         Self {
             owner: owner.unwrap_or_default(),
             name: r.name.clone(),
+            path: String::new(),
             full_name: if r.path_with_namespace.is_empty() {
                 r.name
             } else {

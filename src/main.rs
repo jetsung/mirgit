@@ -33,10 +33,19 @@ fn main() -> eframe::Result<()> {
     }
 
     // 加载各平台仓库列表缓存（~/.cache/mirrord/平台名称.json）。
-    let repos_cache = cache::load_all_repos().unwrap_or_else(|e| {
+    let mut repos_cache = cache::load_all_repos().unwrap_or_else(|e| {
         eprintln!("加载仓库缓存失败，本次运行使用空缓存：{e}");
         Default::default()
     });
+    // AtomGit 历史缓存里的 owner 是仓库创建者：按 `full_name` 的真实归属归一化，
+    // 避免刷新之前用创建者路径寻址到同名旧项目（下一次刷新会把结果写回缓存文件）。
+    for platform in &app_config.platforms {
+        if platform.platform_type == models::PlatformType::AtomGit
+            && let Some(repos) = repos_cache.get_mut(&platform.id)
+        {
+            providers::atomgit::normalize_cached_repos(repos);
+        }
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

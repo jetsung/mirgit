@@ -70,6 +70,7 @@ impl From<GitLabProject> for RepoSummary {
         Self {
             owner: r.owner_path(),
             name: r.name.clone(),
+            path: String::new(),
             full_name: if r.path_with_namespace.is_empty() {
                 r.name
             } else {
