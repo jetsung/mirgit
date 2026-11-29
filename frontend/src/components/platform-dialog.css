@@ -1,0 +1,48 @@
+.platform-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pd-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.pd-name {
+  font-weight: 700;
+}
+
+/* 组织映射编辑区（每行 源组织=目标组织）。 */
+.pd-orgmap {
+  font-family: monospace;
+  font-size: 12px;
+  padding: 5px 8px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  resize: vertical;
+}
+
+.pd-readonly {
+  color: var(--fg-weak, #8a90a0);
+}
+
+.pd-error {
+  color: var(--danger, #c83c14);
+}
+
+.pd-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.pd-actions button {
+  padding: 6px 18px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  background: transparent;
+}

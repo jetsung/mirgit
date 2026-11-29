@@ -1,18 +1,19 @@
-//! mirrord 入口：初始化日志与 tokio 多线程 runtime，启动 eframe 桌面应用。
+//! mirrord 入口：初始化日志与配置/缓存加载，以 Tauri（WebView + React 前端）启动桌面应用。
 
-mod app;
 mod cache;
+mod commands;
 mod config;
-mod icon;
+mod events;
+mod logic;
 mod models;
 mod providers;
+mod tasks;
 mod tray;
-mod window_control;
 
-use app::MyApp;
-use eframe::egui;
+use std::sync::Mutex;
+use tauri::Manager;
 
-fn main() -> eframe::Result<()> {
+fn main() {
     // 日志：遵循 RUST_LOG，缺省 info 级别。
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -47,37 +48,67 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("构建 tokio 多线程 runtime 失败");
+    // 全局请求超时：以配置为准初始化 providers 的模块级超时状态。
+    providers::set_request_timeout_secs(app_config.request_timeout_secs);
 
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "mirrord 启动");
 
-    // 应用窗口图标：解码内嵌 PNG 为 egui::IconData；失败时退回默认空图标并报警。
-    let icon_data = match icon::load_app_icon() {
-        Ok(icon) => icon,
-        Err(e) => {
-            tracing::warn!("解码应用图标失败，使用默认图标: {e:#}");
-            egui::IconData::default()
-        }
-    };
+    let state = commands::SharedState::new(Mutex::new(commands::AppStateHolder {
+        config: app_config,
+        repos_cache,
+        selected_platform_id: None,
+        repo_deleting: false,
+        mirror_applying: false,
+    }));
 
-    // 系统托盘状态（在主线程创建；失败时安全降级为 None 并记 warn）。
-    let tray = tray::create_tray();
-
-    // 主窗体选项：图标、应用 ID 与最小尺寸限制。
-    let native_options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_app_id("mirrord")
-            .with_icon(icon_data)
-            .with_min_inner_size(egui::vec2(900.0, 600.0)),
-        ..Default::default()
-    };
-    let app = MyApp::new(runtime, app_config, repos_cache, tray);
-    eframe::run_native(
-        "mirrord",
-        native_options,
-        Box::new(move |_cc| Ok(Box::new(app))),
-    )
+    tauri::Builder::default()
+        .manage(state)
+        .setup(|app| {
+            // 系统托盘：创建失败安全降级（has_tray=false → 关闭按钮直接退出）。
+            let has_tray = tray::setup_tray(app.handle());
+            app.manage(crate::tray::TrayFlags { has_tray });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // 关闭拦截：托盘有效时关闭按钮隐藏到托盘；无托盘（降级）直接退出。
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let has_tray = window
+                    .app_handle()
+                    .try_state::<tray::TrayFlags>()
+                    .map(|f| f.has_tray)
+                    .unwrap_or(false);
+                if logic::should_hide_on_close(has_tray, false) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_config,
+            commands::save_platform,
+            commands::delete_platform,
+            commands::add_proxy,
+            commands::delete_proxy,
+            commands::official_urls,
+            commands::get_global_settings,
+            commands::set_global_settings,
+            commands::select_platform,
+            commands::get_selected_platform,
+            commands::reorder_platforms,
+            commands::get_repos,
+            commands::refresh_repos,
+            commands::fetch_repo_details,
+            commands::update_repo,
+            commands::delete_repo,
+            commands::repo_deleting,
+            commands::list_mirrors,
+            commands::add_mirror,
+            commands::remove_mirror,
+            commands::mirror_applying,
+            commands::check_target_repo,
+            commands::create_target_repo,
+            commands::open_in_browser,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Tauri 应用启动失败");
 }

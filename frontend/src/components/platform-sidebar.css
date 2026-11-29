@@ -1,0 +1,155 @@
+.platform-sidebar {
+  position: relative;
+  min-width: 200px;
+  max-width: 33vw;
+  border-right: 1px solid var(--border, #d8dbe2);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #fff);
+}
+
+.sidebar-scroll {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 8px;
+}
+
+.platform-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 拖拽排序：拖动中的条目半透明；悬停目标上缘显示插入位置指示线。 */
+.platform-item.dragging {
+  opacity: 0.4;
+}
+
+.platform-item.drag-over {
+  box-shadow: inset 0 2px 0 var(--accent, #2f6fed);
+}
+
+.platform-row {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--fg, #1f2430);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.platform-row:hover {
+  background: rgba(47, 111, 237, 0.08);
+}
+
+.platform-row.selected {
+  background: rgba(47, 111, 237, 0.16);
+  color: var(--accent, #2f6fed);
+}
+
+.sidebar-empty {
+  color: var(--fg-weak, #8a90a0);
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.platform-info {
+  border-top: 1px solid var(--border, #d8dbe2);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.info-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.info-name {
+  font-weight: 700;
+}
+
+.info-value {
+  color: var(--fg-weak, #8a90a0);
+  word-break: break-all;
+  white-space: normal;
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.add-platform {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px dashed var(--border, #d8dbe2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg, #1f2430);
+}
+
+.add-platform:hover {
+  border-color: var(--accent, #2f6fed);
+  color: var(--accent, #2f6fed);
+}
+
+.sidebar-settings {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+}
+
+.settings-button {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 7px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  min-width: 30px;
+  min-height: 22px;
+}
+
+.settings-button:hover,
+.settings-button.open {
+  background: rgba(47, 111, 237, 0.1);
+}
+
+.hamburger-line {
+  display: block;
+  width: 16px;
+  height: 2px;
+  background: var(--fg-weak, #8a90a0);
+  border-radius: 1px;
+}
+
+.settings-button:hover .hamburger-line,
+.settings-button.open .hamburger-line {
+  background: var(--fg, #1f2430);
+}
+
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 5;
+}

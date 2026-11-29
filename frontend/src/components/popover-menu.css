@@ -1,0 +1,31 @@
+.popover-menu {
+  position: fixed;
+  z-index: 90;
+  background: var(--bg, #fff);
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  padding: 4px;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+}
+
+.popover-menu-item {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 14px;
+  color: var(--fg, #1f2430);
+}
+
+.popover-menu-item:hover:not(:disabled) {
+  background: rgba(47, 111, 237, 0.1);
+}
+
+.popover-menu-item:disabled {
+  color: var(--fg-weak, #8a90a0);
+  cursor: default;
+}

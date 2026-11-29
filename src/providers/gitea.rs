@@ -3,7 +3,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -101,16 +101,15 @@ impl GiteaRepo {
             .unwrap_or(true)
     }
 
+    /// 归属者：仓库转移后 `full_name` 反映当前真实归属（`owner.login` 仅作兜底，
+    /// 与 AtomGit 同理——owner 字段不保证随转移更新）。
     fn owner_login(&self) -> String {
-        self.owner
-            .as_ref()
-            .map(|o| o.login.clone())
-            .unwrap_or_else(|| {
-                self.full_name
-                    .split_once('/')
-                    .map(|(owner, _)| owner.to_string())
-                    .unwrap_or_default()
-            })
+        super::owner_from_full_name(&self.full_name).unwrap_or_else(|| {
+            self.owner
+                .as_ref()
+                .map(|o| o.login.clone())
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -149,7 +148,7 @@ impl From<GiteaRepo> for RepoDetails {
 
 /// Gitea / Forgejo 平台 provider。
 pub struct GiteaProvider {
-    client: Client,
+    client: super::ApiClient,
     /// 归一化后的 API 根，形如 `https://git.example.com/api/v1`。
     api_root: String,
     token: String,
@@ -863,5 +862,26 @@ mod tests {
         let provider = GiteaProvider::new("https://git.example.com", "abcdefgh1234", None);
         assert!(!format!("{provider:?}").contains("abcdefgh1234"));
         assert!(format!("{provider:?}").contains("****1234"));
+    }
+
+    // 归属解析：full_name 反映转移后的真实归属，owner 字段仅作兜底（对齐 AtomGit 修复）。
+    #[test]
+    fn owner_follows_full_name_not_stale_owner() {
+        let repo: GiteaRepo = serde_json::from_str(
+            r#"{"name":"repo1","full_name":"org2/repo1","owner":{"login":"creator"}}"#,
+        )
+        .expect("json");
+        assert_eq!(repo.owner_login(), "org2");
+    }
+
+    #[test]
+    fn owner_falls_back_to_owner_when_full_name_single_segment() {
+        let repo: GiteaRepo =
+            serde_json::from_str(r#"{"name":"repo1","full_name":"repo1","owner":{"login":"jetsung"}}"#)
+                .expect("json");
+        assert_eq!(repo.owner_login(), "jetsung");
+        let repo: GiteaRepo =
+            serde_json::from_str(r#"{"name":"repo1","full_name":""}"#).expect("json");
+        assert_eq!(repo.owner_login(), "", "两者皆缺时为空，由调用侧回退请求参数");
     }
 }

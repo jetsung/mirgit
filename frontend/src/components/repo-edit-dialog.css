@@ -1,0 +1,122 @@
+.repo-edit-dialog {
+  display: flex;
+  flex-direction: column;
+}
+
+.red-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.red-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.red-close {
+  border: none;
+  background: transparent;
+  font-size: 14px;
+  padding: 2px 6px;
+}
+
+.red-tab-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border, #d8dbe2);
+  margin-bottom: 10px;
+}
+
+.red-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.red-tab {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--fg-weak, #8a90a0);
+}
+
+.red-tab.active {
+  color: var(--accent, #2f6fed);
+  border-bottom-color: var(--accent, #2f6fed);
+}
+
+.red-tab-visit {
+  display: flex;
+}
+
+.red-tab-visit button {
+  padding: 4px 12px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  background: transparent;
+}
+
+.red-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.red-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.red-name {
+  font-weight: 700;
+}
+
+.red-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.red-vis {
+  border: 1px solid var(--border, #d8dbe2);
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 12px;
+}
+
+.red-vis.active {
+  border-color: var(--accent, #2f6fed);
+  color: var(--accent, #2f6fed);
+}
+
+.red-error {
+  color: var(--danger, #c83c14);
+}
+
+.red-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 6px;
+}
+
+.red-actions button {
+  padding: 6px 22px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  background: transparent;
+}
+
+/* 单次镜像操作执行期锁定：盖住整个弹窗内容（含标题「✕」与刷新），
+   压暗并吸收全部交互；不放进度转圈（压暗锁定本身即执行中反馈）。 */
+.red-lock {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.12);
+  z-index: 10;
+  cursor: default;
+}

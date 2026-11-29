@@ -1,0 +1,35 @@
+.create-target {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ct-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.ct-name {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ct-inline {
+  align-items: center;
+  gap: 8px;
+}
+
+.ct-vis {
+  border: 1px solid var(--border, #d8dbe2);
+  background: transparent;
+  border-radius: 6px;
+  padding: 3px 12px;
+  font-size: 13px;
+}
+
+.ct-vis.active {
+  border-color: var(--accent, #2f6fed);
+  color: var(--accent, #2f6fed);
+}

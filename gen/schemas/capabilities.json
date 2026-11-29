@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"主窗口默认能力：核心事件/窗口/应用信息权限（自定义业务命令默认放行）","local":true,"windows":["main"],"permissions":["core:default"]}}

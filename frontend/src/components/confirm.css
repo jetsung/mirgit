@@ -1,0 +1,28 @@
+.confirm-dialog p {
+  margin: 0 0 6px;
+}
+
+.confirm-weak {
+  color: var(--fg-weak, #8a90a0);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.confirm-actions button,
+.proxy-add button,
+.proxy-item button {
+  padding: 6px 16px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  background: transparent;
+}
+
+.confirm-actions .danger {
+  color: var(--danger, #c83c14);
+  border-color: var(--danger, #c83c14);
+}

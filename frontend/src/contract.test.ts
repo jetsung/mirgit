@@ -1,0 +1,119 @@
+/**
+ * 契约测试：以后端 Rust serde 的实际序列化样例为基准，验证前端类型与解析层一致。
+ * 样例与 src/models.rs / src/commands.rs / src/events.rs 的字段命名一一对应。
+ */
+import { describe, expect, it } from "vitest";
+import type {
+  ConfigView,
+  MirrorsLoadedEvent,
+  PushMirrorInfo,
+  RepoSummary,
+} from "./types";
+
+// ----- 后端序列化样例（snake_case，源自 Rust serde 默认行为） -----
+
+const PLATFORM_VIEW_JSON = `{
+  "id": "b7e2c1a0-1111-2222-3333-444455556666",
+  "name": "Main Gitea",
+  "username": "alice",
+  "base_url": "https://git.example.com/api/v1",
+  "web_url": "https://git.example.com",
+  "proxy_id": null,
+  "team_prefix": "",
+  "masked_token": "***********c123",
+  "has_web_token": false,
+  "platform_type": "gitea"
+}`;
+
+const PROXY_JSON = `{
+  "id": "px-1",
+  "name": "本地",
+  "url": "socks5://127.0.0.1:1080"
+}`;
+
+const REPO_SUMMARY_JSON = `{
+  "owner": "alice",
+  "name": "demo",
+  "path": "demo",
+  "full_name": "alice/demo",
+  "description": "示例仓库",
+  "website": null,
+  "private": true,
+  "web_url": "https://git.example.com/alice/demo",
+  "push_mirrors": [{
+    "id": 3,
+    "url": "https://git.example.com/alice/demo.git",
+    "force": true,
+    "is_private": false,
+    "number_of_failures": 2,
+    "created_at": "2026-01-01T00:00:00Z",
+    "last_update_at": "",
+    "remote_name": null
+  }],
+  "updated_at": "2026-02-01T00:00:00Z"
+}`;
+
+const MIRRORS_LOADED_JSON = `{
+  "platform_id": "b7e2c1a0-1111-2222-3333-444455556666",
+  "owner": "alice",
+  "repo_path": "demo",
+  "mirrors": [],
+  "source": "action"
+}`;
+
+// ----- 断言 -----
+
+describe("契约：commands 序列化样例", () => {
+  it("PlatformView 样例解析并保留 snake_case 字段", () => {
+    const view = JSON.parse(PLATFORM_VIEW_JSON);
+    expect(view.platform_type).toBe("gitea");
+    expect(view.masked_token).not.toContain("raw");
+    expect(Object.keys(view)).toEqual([
+      "id",
+      "name",
+      "username",
+      "base_url",
+      "web_url",
+      "proxy_id",
+      "team_prefix",
+      "masked_token",
+      "has_web_token",
+      "platform_type",
+    ]);
+    const typed: ConfigView["platforms"][number] = view;
+    expect(typed.proxy_id).toBeNull();
+  });
+
+  it("ProxyEntry 样例解析", () => {
+    const proxy = JSON.parse(PROXY_JSON);
+    expect(proxy.url).toMatch(/^socks5:\/\//);
+  });
+
+  it("RepoSummary 样例解析（含 PushMirrorInfo 全字段）", () => {
+    const repo = JSON.parse(REPO_SUMMARY_JSON) as RepoSummary;
+    expect(repo.private).toBe(true);
+    expect(repo.push_mirrors).toHaveLength(1);
+    const mirror: PushMirrorInfo = repo.push_mirrors![0];
+    expect(mirror.number_of_failures).toBe(2);
+    expect(mirror.remote_name).toBeNull();
+    expect(mirror.last_update_at).toBe("");
+  });
+
+  it("RepoSummary 空 push_mirrors 时字段缺省（skip_serializing_if），前端须防御", () => {
+    // 后端 RepoSummary 的 push_mirrors 标注 skip_serializing_if = "Vec::is_empty"：
+    // 无镜像仓库的事件/命令载荷不含该字段，消费侧不得直接读 .length。
+    const repo = JSON.parse(
+      `{"owner":"a","name":"b","path":"b","full_name":"a/b","description":null,"website":null,"private":false,"web_url":null,"updated_at":null}`,
+    ) as RepoSummary;
+    expect(repo.push_mirrors).toBeUndefined();
+    expect((repo.push_mirrors ?? []).length).toBe(0);
+  });
+});
+
+describe("契约：events 序列化样例", () => {
+  it("mirrors-loaded 事件样例解析（source 为 snake_case）", () => {
+    const event = JSON.parse(MIRRORS_LOADED_JSON) as MirrorsLoadedEvent;
+    expect(event.source).toBe("action");
+    expect(event.repo_path).toBe("demo");
+  });
+});

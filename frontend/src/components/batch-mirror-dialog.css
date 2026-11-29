@@ -1,0 +1,140 @@
+/* 批量设置镜像弹窗（主窗口仓库表勾选 → 批量按钮打开）。 */
+.batch-mirror {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.bm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bm-title {
+  font-weight: 700;
+}
+
+.bm-repo-list,
+.bm-clear-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.bm-clear-list ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 16px;
+  color: var(--fg-weak, #8a90a0);
+  word-break: break-all;
+}
+
+.bm-repo-name {
+  font-weight: 700;
+}
+
+.bm-repo-owner {
+  margin-left: 8px;
+  color: var(--fg-weak, #8a90a0);
+}
+
+.bm-platform-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.bm-platform-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bm-platform-type {
+  color: var(--fg-weak, #8a90a0);
+}
+
+.bm-mode-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.bm-mode-desc {
+  color: var(--fg-weak, #8a90a0);
+  font-size: 12px;
+}
+
+.bm-visibility {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: 22px;
+}
+
+.bm-visibility .bm-title {
+  font-weight: 700;
+}
+
+.bm-preview {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 4px;
+}
+
+.bm-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.bm-preview-table th,
+.bm-preview-table td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border, #d8dbe2);
+}
+
+.bm-preview-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg, #fff);
+  font-weight: 700;
+}
+
+.bm-clip {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-empty {
+  color: var(--fg-weak, #8a90a0);
+}
+
+.bm-error {
+  color: var(--danger, #c83c14);
+  font-size: 13px;
+}
+
+.bm-summary {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.bm-confirm-text {
+  margin: 0 0 8px;
+}
+
+.bm-danger {
+  cursor: pointer;
+}

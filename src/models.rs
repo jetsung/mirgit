@@ -57,6 +57,17 @@ impl PlatformType {
     }
 }
 
+/// 组织名映射规则：源平台的组织名在该目标平台上的对应名称
+/// （如源组织 `idev` 在 GitHub 平台上为 `idevsig`）。目标路径推导时，
+/// 源归属的组织段（首段）命中 `from` 则替换为 `to`；仅替换首段。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrgMapRule {
+    /// 源平台上的组织名（源归属首段）。
+    pub from: String,
+    /// 该目标平台上的实际组织名。
+    pub to: String,
+}
+
 /// 一个已配置的远程平台条目。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlatformEntry {
@@ -83,6 +94,9 @@ pub struct PlatformEntry {
     /// 镜像目标路径与自动建仓以此补全平台要求的层级，留空时退回 `<用户名>/<仓库名>`。
     #[serde(default)]
     pub team_prefix: String,
+    /// 组织名映射规则（该平台的源组织 → 目标组织；批量镜像目标路径推导用）。
+    #[serde(default)]
+    pub org_map: Vec<OrgMapRule>,
     /// 访问令牌（持久化于本地配置；展示与日志一律脱敏）。
     pub token: String,
     /// 平台类型。
@@ -113,6 +127,7 @@ impl PlatformEntry {
             proxy_id: None,
             web_token: String::new(),
             team_prefix: String::new(),
+            org_map: Vec::new(),
             token: token.into(),
             platform_type,
         }
@@ -329,6 +344,25 @@ pub struct ProxyEntry {
     pub url: String,
 }
 
+/// 单次 HTTP 请求的默认超时秒数（全局设置；可在「全局设置」弹窗调整）。
+pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
+
+/// 单次请求超时的合法范围（秒）。
+pub const REQUEST_TIMEOUT_SECS_RANGE: std::ops::RangeInclusive<u64> = 1..=600;
+
+/// 校验超时秒数是否在合法范围内。
+pub fn request_timeout_secs_error(secs: u64) -> Option<String> {
+    if REQUEST_TIMEOUT_SECS_RANGE.contains(&secs) {
+        None
+    } else {
+        Some(format!(
+            "请求超时需在 {} 到 {} 秒之间",
+            REQUEST_TIMEOUT_SECS_RANGE.start(),
+            REQUEST_TIMEOUT_SECS_RANGE.end()
+        ))
+    }
+}
+
 /// 顶层本地配置文档（craft-settings 存储为 `config.toml`）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -341,6 +375,13 @@ pub struct AppConfig {
     /// 仓库同步映射，键为 `{source_platform_id}:{owner}/{repo}`。
     #[serde(default)]
     pub repo_mappings: HashMap<String, RepoSyncConfig>,
+    /// 单次 HTTP 请求超时秒数（全局设置；旧配置缺省时取 30 秒）。
+    #[serde(default = "default_request_timeout_secs")]
+    pub request_timeout_secs: u64,
+}
+
+fn default_request_timeout_secs() -> u64 {
+    DEFAULT_REQUEST_TIMEOUT_SECS
 }
 
 impl AppConfig {
@@ -629,6 +670,28 @@ mod tests {
         let cfg = AppConfig::default();
         assert!(cfg.platforms.is_empty());
         assert!(cfg.repo_mappings.is_empty());
+    }
+
+    #[test]
+    fn request_timeout_defaults_to_30_when_missing_in_config() {
+        // 旧配置无 request_timeout_secs 字段：反序列化回退默认 30（向后兼容）。
+        let legacy: AppConfig = serde_json::from_str(
+            r#"{"platforms":[],"proxies":[],"repo_mappings":{}}"#,
+        )
+        .expect("旧配置应能加载");
+        assert_eq!(legacy.request_timeout_secs, DEFAULT_REQUEST_TIMEOUT_SECS);
+        // 序列化写出该字段（下次加载仍显式保留）。
+        let text = serde_json::to_string(&legacy).unwrap();
+        assert!(text.contains("\"request_timeout_secs\":30"));
+    }
+
+    #[test]
+    fn request_timeout_secs_range_is_validated() {
+        assert!(request_timeout_secs_error(1).is_none());
+        assert!(request_timeout_secs_error(30).is_none());
+        assert!(request_timeout_secs_error(600).is_none());
+        assert!(request_timeout_secs_error(0).is_some());
+        assert!(request_timeout_secs_error(601).is_some());
     }
 
     #[test]

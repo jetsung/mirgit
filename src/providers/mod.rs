@@ -152,6 +152,22 @@ pub(crate) fn split_credential_url(url: &str) -> (String, String, String) {
     }
 }
 
+/// 仓库归属路径：`full_name` 去掉最后一段（仓库名），保留完整的多级命名空间。
+/// 单段或空串返回 `None`，调用侧据此回退其他来源。
+///
+/// 各平台通用：仓库转移后 `full_name`（或平台的完整归属路径字段）反映的是当前真实归属，
+/// 而 `owner` 字段在部分平台（AtomGit/CNB）可能是仓库创建者、不会随转移变化，
+/// 因此归属解析一律先按归属路径推导，`owner` 字段仅作兜底。
+pub(crate) fn owner_from_full_name(full_name: &str) -> Option<String> {
+    let (owner, _) = full_name.rsplit_once('/')?;
+    let owner = owner.trim().trim_matches('/');
+    if owner.is_empty() {
+        None
+    } else {
+        Some(owner.to_string())
+    }
+}
+
 /// 仓库归属路径的百分号编码：`owner` 可能是多段（`org/sub`），逐段编码后以 `/` 拼回，
 /// 再尾接仓库名。用于把归属直接拼进 REST 路径段的端点（Gitea/Forgejo/GitHub/AtomGit/CNB）。
 ///
@@ -179,10 +195,60 @@ pub(crate) fn encode_repo_path(owner: &str, name: &str) -> String {
         .join("/")
 }
 
-/// 统一构造 HTTP 客户端：30 秒超时、UA 标识、可选代理（URL 含协议：socks5://、http://、https://）。
-pub(crate) fn build_client(proxy_url: Option<&str>) -> reqwest::Client {
+/// 全局请求超时秒数（模块级状态，模式同 AtomGit 镜像节流的 MIRROR_WRITES）：
+/// 「全局设置」调整后，之后构建的所有 provider 客户端都使用新值。
+static REQUEST_TIMEOUT_SECS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(30);
+
+/// 启动时/设置变更时更新全局请求超时秒数。
+pub fn set_request_timeout_secs(secs: u64) {
+    REQUEST_TIMEOUT_SECS.store(secs, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 统一 HTTP 客户端：包装 `reqwest::Client` 并在每个请求上注入**总超时**
+/// （`ClientBuilder::timeout` 只是 connect/read/write 的空闲超时——服务端持续慢速吐数据时
+/// 永不触发；总超时必须设在 `RequestBuilder::timeout` 上，从发起到响应体读完全覆盖）。
+pub(crate) struct ApiClient {
+    inner: reqwest::Client,
+    timeout: std::time::Duration,
+}
+
+impl ApiClient {
+    fn request(&self, method: reqwest::Method, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.inner
+            .request(method, url)
+            .timeout(self.timeout)
+    }
+
+    pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.request(reqwest::Method::GET, url)
+    }
+
+    pub fn post(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.request(reqwest::Method::POST, url)
+    }
+
+    pub fn put(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.request(reqwest::Method::PUT, url)
+    }
+
+    pub fn patch(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.request(reqwest::Method::PATCH, url)
+    }
+
+    pub fn delete(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.request(reqwest::Method::DELETE, url)
+    }
+
+    pub fn head(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.request(reqwest::Method::HEAD, url)
+    }
+}
+
+/// 统一构造 HTTP 客户端：全局可配置**总超时**（默认 30 秒）、UA 标识、可选代理（URL 含协议：socks5://、http://、https://）。
+pub(crate) fn build_client(proxy_url: Option<&str>) -> ApiClient {
+    let timeout_secs = REQUEST_TIMEOUT_SECS.load(std::sync::atomic::Ordering::Relaxed);
     let mut builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
         .user_agent(concat!("mirrord/", env!("CARGO_PKG_VERSION")));
     if let Some(url) = proxy_url {
         match reqwest::Proxy::all(url) {
@@ -190,7 +256,10 @@ pub(crate) fn build_client(proxy_url: Option<&str>) -> reqwest::Client {
             Err(e) => tracing::warn!(proxy = %url, error = %e, "代理地址无效，将直连"),
         }
     }
-    builder.build().unwrap_or_default()
+    ApiClient {
+        inner: builder.build().unwrap_or_default(),
+        timeout: std::time::Duration::from_secs(timeout_secs),
+    }
 }
 
 /// 命中速率限制后自动重试的总时长上限（平台普遍按 RPM 限流）。
@@ -405,6 +474,46 @@ pub fn for_entry(entry: &PlatformEntry, proxies: &[ProxyEntry]) -> anyhow::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 实证总超时真实生效：设 1 秒超时打 3 秒慢端点——`send()` 拿到响应头后
+    /// 读响应体应在约 1 秒超时失败；且请求超时不得被误判为限流（否则退避重试看起来"永不失败"）。
+    #[tokio::test]
+    async fn build_client_applies_global_request_timeout() {
+        set_request_timeout_secs(1);
+        let client = build_client(None);
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/slow")
+            .with_status(200)
+            .with_chunked_body(|writer| {
+                // 响应体拖 3 秒才写出，模拟挂起的服务端。
+                std::thread::sleep(std::time::Duration::from_millis(3000));
+                writer.write_all(b"ok")
+            })
+            .create_async()
+            .await;
+        let started = std::time::Instant::now();
+        // 请求级总超时覆盖「发起到响应体读完」的全程。
+        let result = client
+            .get(format!("{}/slow", server.url()))
+            .send()
+            .await
+            .expect("响应头应在超时前到达")
+            .text()
+            .await;
+        let elapsed = started.elapsed();
+        mock.assert();
+        set_request_timeout_secs(crate::models::DEFAULT_REQUEST_TIMEOUT_SECS);
+        let err = result.expect_err("3 秒慢响应体应在 1 秒总超时下失败");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "应在约 1 秒超时失败，实际耗时 {elapsed:?}"
+        );
+        assert!(
+            !is_rate_limited(&anyhow::anyhow!(err)),
+            "请求超时不得被误判为限流（否则退避重试看起来永不失败）"
+        );
+    }
 
     #[test]
     fn rate_limited_matches_429_variants_only() {

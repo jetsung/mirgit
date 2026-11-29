@@ -1,0 +1,89 @@
+.repo-tooltip-card {
+  position: fixed;
+  z-index: 80;
+  max-width: 420px;
+  background: var(--bg, #fff);
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  padding: 10px 12px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tip-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.tip-fullname {
+  font-weight: 700;
+}
+
+.tip-visibility {
+  color: var(--fg-weak, #8a90a0);
+}
+
+.tip-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.tip-name {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tip-value {
+  color: var(--fg-weak, #8a90a0);
+  word-break: break-word;
+  white-space: normal;
+}
+
+.tip-separator {
+  border: none;
+  border-top: 1px solid var(--border, #d8dbe2);
+  margin: 4px 0;
+  width: 100%;
+}
+
+.tip-mirror-head {
+  font-weight: 700;
+}
+
+.tip-mirror-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tip-mirror-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.tip-mirror-url {
+  word-break: break-all;
+}
+
+.tip-mirror-force {
+  color: #c87814;
+  white-space: nowrap;
+}
+
+.tip-mirror-failures {
+  color: var(--danger, #c83c14);
+  white-space: nowrap;
+}
+
+.tip-weak {
+  color: var(--fg-weak, #8a90a0);
+}

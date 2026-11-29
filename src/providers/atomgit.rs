@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -146,18 +146,6 @@ struct AtomGitPermissions {
     admin: Option<bool>,
 }
 
-/// 仓库归属路径：`full_name` 去掉最后一段（仓库名），保留完整的多级命名空间。
-/// 单段或空串返回 `None`，调用侧据此回退其他来源。
-pub fn owner_from_full_name(full_name: &str) -> Option<String> {
-    let (owner, _) = full_name.rsplit_once('/')?;
-    let owner = owner.trim().trim_matches('/');
-    if owner.is_empty() {
-        None
-    } else {
-        Some(owner.to_string())
-    }
-}
-
 /// 旧缓存归一化：历史版本把创建者写进了 `owner`、把显示名写进了 `name`。
 /// 启动后（刷新之前）也要能正确寻址：`owner` 按 `full_name` 归属修正，
 /// `name` 按 `path`（API 寻址段）修正，避免用创建者/显示名命中 404 或同名旧项目。
@@ -166,7 +154,7 @@ pub fn normalize_cached_repos(repos: &mut [RepoSummary]) {
         if !repo.path.is_empty() && repo.name != repo.path {
             repo.name = repo.path.clone();
         }
-        if let Some(owner) = owner_from_full_name(&repo.full_name)
+        if let Some(owner) = super::owner_from_full_name(&repo.full_name)
             && repo.owner != owner
         {
             repo.owner = owner;
@@ -195,7 +183,7 @@ impl AtomGitRepo {
                 return path.to_string();
             }
         }
-        if let Some(owner) = owner_from_full_name(&self.full_name) {
+        if let Some(owner) = super::owner_from_full_name(&self.full_name) {
             return owner;
         }
         if let Some(owner) = &self.owner
@@ -273,7 +261,7 @@ impl From<AtomGitRepo> for RepoDetails {
 
 /// AtomGit 平台 provider。
 pub struct AtomGitProvider {
-    client: Client,
+    client: super::ApiClient,
     /// 归一化后的 API 根，形如 `https://api.atomgit.com/api/v5`。
     api_root: String,
     /// 网页端内部 API 根（镜像创建等网页能力；默认 `https://web-api.atomgit.com`）。

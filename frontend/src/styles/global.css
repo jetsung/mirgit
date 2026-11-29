@@ -1,0 +1,42 @@
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --fg: #1f2430;
+  --fg-weak: #8a90a0;
+  --border: #d8dbe2;
+  --accent: #2f6fed;
+  --danger: #c83c14;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 14px;
+}
+
+button,
+[role="button"],
+[role="tab"],
+select {
+  cursor: pointer;
+}
+
+.app-root {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-weak);
+}

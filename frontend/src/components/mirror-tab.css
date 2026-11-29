@@ -1,0 +1,148 @@
+.mirror-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mt-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mt-section-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.mt-target-title {
+  margin-top: 4px;
+}
+
+.mt-toolbar button,
+.mt-col-action button,
+.mt-settings-hint button {
+  padding: 3px 10px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 5px;
+  background: transparent;
+  font-size: 12px;
+}
+
+.mt-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+
+.mt-table th {
+  text-align: left;
+  font-weight: 700;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border, #d8dbe2);
+  height: 22px;
+  box-sizing: border-box;
+}
+
+.mt-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border, #d8dbe2);
+  height: 24px;
+  box-sizing: border-box;
+}
+
+/* 列宽恒定 + 裁剪：长文本悬停 title 显示全文。 */
+.mt-clip {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.mt-col-url {
+  width: auto;
+}
+
+.mt-col-fixed {
+  width: 44px;
+}
+
+.mt-col-platform {
+  width: 120px;
+}
+
+/* 平台类型列收窄：类型名（如 GitHub）与表头「平台类型」可容纳即可。 */
+.mt-col-type {
+  width: 72px;
+}
+
+.mt-col-action {
+  width: 56px;
+}
+
+/* 动作按钮文字保持一行（不得被窄列拆成一字一行）。 */
+.mt-col-action button {
+  white-space: nowrap;
+  padding: 3px 6px;
+}
+
+.mt-failures {
+  color: var(--danger, #c83c14);
+}
+
+.mt-path-input {
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  padding: 2px 6px;
+  box-sizing: border-box;
+}
+
+/* 占位高度恒定：表头(22) + 两行(24*2)，使「刷新」前后弹窗高度不变。 */
+.mt-mirror-list {
+  min-height: 22px;
+}
+
+.mt-placeholder {
+  min-height: calc(22px + 24px * 2);
+  display: flex;
+  align-items: flex-start;
+  color: var(--fg-weak, #8a90a0);
+  font-size: 13px;
+  padding: 3px 6px;
+}
+
+.mt-mirror-list table + .mt-placeholder {
+  display: none;
+}
+
+/* 语义前景色：添加=强调色（默认即可）、移除=警示色（内联样式覆写）。
+   禁用态必须不保留强调色：浏览器 disabled 样式自动变暗（不传 color 即可）。 */
+.mt-add:disabled,
+.mt-remove:disabled {
+  color: var(--fg-weak, #8a90a0);
+  cursor: default;
+}
+
+.mt-hint {
+  color: var(--danger, #c83c14);
+  font-size: 13px;
+}
+
+/* 目标平台表格固定高度内部滚动：标题与 sticky 表头不随行滚动。 */
+.mt-target-scroll {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 4px;
+}
+
+.mt-target-scroll .mt-target-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg, #fff);
+}

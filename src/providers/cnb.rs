@@ -10,7 +10,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -64,23 +64,20 @@ struct CnbOwner {
 }
 
 impl CnbRepo {
-    /// 归属者：`/user/repos` 响应无 owner 字段，从全路径 `path` 拆首段
-    /// （支持 `org/sub/repo` 多级路径）。
+    /// 归属者：`path` 是完整归属路径（`org/repo`，支持多级），仓库转移后随之变化；
+    /// `owner` 字段（实测 `/user/repos` 常缺失）仅作兜底，不保证随转移更新。
     fn owner_login(&self) -> String {
-        self.owner
-            .as_ref()
-            .and_then(|o| {
-                o.login
-                    .clone()
-                    .or_else(|| o.username.clone())
-                    .or_else(|| o.path.clone())
-            })
-            .or_else(|| {
-                self.path
-                    .rsplit_once('/')
-                    .map(|(owner, _)| owner.to_string())
-            })
-            .unwrap_or_default()
+        super::owner_from_full_name(&self.path).unwrap_or_else(|| {
+            self.owner
+                .as_ref()
+                .and_then(|o| {
+                    o.login
+                        .clone()
+                        .or_else(|| o.username.clone())
+                        .or_else(|| o.path.clone())
+                })
+                .unwrap_or_default()
+        })
     }
 
     fn is_private(&self) -> bool {
@@ -133,7 +130,7 @@ impl From<CnbRepo> for RepoDetails {
 
 /// CNB 平台 provider。
 pub struct CnbProvider {
-    client: Client,
+    client: super::ApiClient,
     /// 归一化后的 API 根（默认 `https://api.cnb.cool`）。
     api_root: String,
     token: String,
@@ -438,5 +435,28 @@ mod tests {
         );
         assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
         del.assert_async().await;
+    }
+
+    // 归属解析：path 是完整归属路径（支持多级），owner 字段仅作兜底（对齐 AtomGit 修复）。
+    #[test]
+    fn owner_follows_path_not_stale_owner() {
+        let repo: CnbRepo = serde_json::from_str(
+            r#"{"name":"repo1","path":"org2/repo1","owner":{"login":"creator"}}"#,
+        )
+        .expect("json");
+        assert_eq!(repo.owner_login(), "org2");
+        let repo: CnbRepo =
+            serde_json::from_str(r#"{"name":"repo1","path":"org/sub/repo1"}"#).expect("json");
+        assert_eq!(repo.owner_login(), "org/sub", "多级归属路径不截断");
+    }
+
+    #[test]
+    fn owner_falls_back_to_owner_when_path_single_segment() {
+        let repo: CnbRepo =
+            serde_json::from_str(r#"{"name":"repo1","path":"repo1","owner":{"login":"jetsung"}}"#)
+                .expect("json");
+        assert_eq!(repo.owner_login(), "jetsung");
+        let repo: CnbRepo = serde_json::from_str(r#"{"name":"repo1"}"#).expect("json");
+        assert_eq!(repo.owner_login(), "");
     }
 }

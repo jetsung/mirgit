@@ -1,0 +1,53 @@
+.app-shell {
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.app-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  position: relative;
+}
+
+.repo-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border, #d8dbe2);
+}
+
+.repo-search {
+  flex: 1;
+  max-width: 480px;
+  padding: 6px 10px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.repo-count {
+  color: var(--fg-weak, #8a90a0);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* 仓库表工具行：批量设置镜像入口（勾选集非空时可用）。 */
+.batch-mirror-btn {
+  margin-left: auto;
+  padding: 5px 12px;
+  font-size: 13px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.batch-mirror-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

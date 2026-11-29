@@ -1,0 +1,109 @@
+.repo-table-wrap {
+  flex: 1;
+  overflow: auto;
+}
+
+.repo-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+/* 固定加粗表头：粘性定位，滚动不随内容移动。 */
+.repo-table-head th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg, #fff);
+  border-bottom: 2px solid var(--border, #d8dbe2);
+  text-align: left;
+  padding: 8px 10px;
+  font-weight: 700;
+  user-select: none;
+}
+
+/* 列宽约束：仓库列最小 220 且可吸收内容增长；描述列吸收剩余宽度。 */
+/* 勾选列（批量操作集；Shift 圈定的仓库选择）。 */
+.repo-table th.col-check,
+.repo-table td.col-check {
+  width: 40px;
+  text-align: center;
+}
+
+.repo-table th.col-repo,
+.repo-table td.col-repo {
+  width: 260px;
+  min-width: 220px;
+}
+
+.repo-table th.col-desc,
+.repo-table td.col-desc {
+  width: auto;
+  overflow: hidden;
+}
+
+.repo-table th.col-visibility,
+.repo-table td.col-visibility {
+  /* 加宽以容纳排序指示符 ▲/▼ 与文字同行（点击切换排序）。 */
+  width: 96px;
+}
+
+/* 可排序列头悬停显示手型（与可点击控件一致）。 */
+.repo-table th.sortable {
+  cursor: pointer;
+}
+
+.repo-table th.col-updated,
+.repo-table td.col-updated {
+  width: 180px;
+  white-space: nowrap;
+}
+
+.repo-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border, #d8dbe2);
+  vertical-align: top;
+}
+
+.repo-row.selected {
+  background: rgba(47, 111, 237, 0.08);
+}
+
+.repo-name {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent, #2f6fed);
+  text-align: left;
+  word-break: break-all;
+}
+
+/* 描述默认截断 30 字符（文本层已截断）+ 单行省略兜底；title 悬停显示完整内容。 */
+.desc-truncated {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* 窗口最大化：完整显示并自动折行。 */
+.desc-full {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.vis-private {
+  color: var(--danger, #c83c14);
+}
+
+.vis-public {
+  color: var(--fg-weak, #8a90a0);
+}
+
+.repo-table-empty {
+  text-align: center;
+  color: var(--fg-weak, #8a90a0);
+  padding: 24px 0;
+}

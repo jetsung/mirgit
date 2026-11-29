@@ -6,7 +6,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -152,7 +152,7 @@ impl From<GiteaRepo> for RepoDetails {
 
 /// Forgejo 平台 provider。
 pub struct ForgejoProvider {
-    client: Client,
+    client: super::ApiClient,
     /// 归一化后的 API 根，形如 `https://git.example.com/api/v1`。
     api_root: String,
     token: String,

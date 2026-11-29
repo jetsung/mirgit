@@ -1,0 +1,84 @@
+/* toast 浮层：主窗体相对居中；z-index 高于所有弹窗（Modal=100）。 */
+
+.toast-blocker {
+  position: fixed;
+  inset: 0;
+  /* 不绘制像素，只拦截交互；cursor 默认，不暴露 hover 高亮。 */
+  z-index: 200;
+  background: transparent;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 201;
+  border-radius: 8px;
+  border: 1.5px solid transparent;
+  padding: 12px 18px;
+  min-width: 320px;
+  max-width: 80vw;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  word-break: break-word;
+}
+
+.toast-message {
+  flex: 1;
+}
+
+.toast-success {
+  background: #f2f9f1;
+  border-color: #2e8b57;
+  color: #1d5c38;
+}
+
+.toast-error {
+  background: #fdf1ef;
+  border-color: #c83c14;
+  color: #a02c0c;
+}
+
+.toast-sticky {
+  background: #eef3fc;
+  border-color: #2f6fed;
+  color: #1d4fb8;
+}
+
+/* 右上角圆形关闭钮：半悬出框外（圆心贴 right_top）。 */
+.toast-close {
+  position: absolute;
+  top: -12px;
+  right: -12px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.toast-success .toast-close {
+  background: #2e8b57;
+}
+
+.toast-error .toast-close {
+  background: #c83c14;
+}
+
+.toast-sticky .toast-close {
+  background: #2f6fed;
+}
+
+.toast-close:hover,
+.toast-close:active {
+  filter: brightness(1.15);
+}

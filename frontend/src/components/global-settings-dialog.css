@@ -1,0 +1,34 @@
+.global-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.gs-name {
+  font-weight: 700;
+}
+
+.gs-field input {
+  padding: 6px 10px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.gs-hint {
+  color: var(--fg-weak, #8a90a0);
+  font-size: 12px;
+  margin: 0;
+}
+
+.gs-error {
+  color: var(--danger, #c83c14);
+  font-size: 13px;
+}

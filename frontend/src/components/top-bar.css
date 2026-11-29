@@ -1,0 +1,57 @@
+.top-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border, #d8dbe2);
+  min-height: 42px;
+}
+
+.top-platform {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.top-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-weak, #8a90a0);
+}
+
+.top-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border, #d8dbe2);
+  border-top-color: var(--accent, #2f6fed);
+  border-radius: 50%;
+  animation: top-spin 0.8s linear infinite;
+}
+
+@keyframes top-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.top-refresh {
+  padding: 5px 14px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  background: transparent;
+}
+
+.top-refresh:disabled {
+  color: var(--fg-weak, #8a90a0);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.top-message {
+  flex: 1;
+  color: var(--fg-weak, #8a90a0);
+  /* 超出可用宽度截断；完整内容由 title 悬停展示。 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

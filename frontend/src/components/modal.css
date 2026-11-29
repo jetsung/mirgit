@@ -1,0 +1,33 @@
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 多层弹窗按挂载顺序叠放：后挂载的兄弟 backdrop 自然覆盖前者。 */
+  z-index: 100;
+}
+
+.modal-window {
+  position: relative;
+  background: var(--bg, #fff);
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  padding: 16px 20px;
+  max-height: 85vh;
+  max-width: 92vw;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.modal-body {
+  overflow: auto;
+}

@@ -12,7 +12,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -144,7 +144,7 @@ impl From<GitLabRemoteMirror> for PushMirrorInfo {
 
 /// GitLab 平台 provider。
 pub struct GitLabProvider {
-    client: Client,
+    client: super::ApiClient,
     /// 归一化后的 API 根，形如 `https://gitlab.com/api/v4`。
     api_root: String,
     token: String,
@@ -359,14 +359,27 @@ impl GitProvider for GitLabProvider {
                 anyhow::bail!("GitLab 未找到命名空间 {owner}");
             }
         }
-        self.client
+        let resp = self
+            .client
             .post(format!("{}/projects", self.api_root))
             .header(AUTH_HEADER, self.token.clone())
             .json(&payload)
             .send()
-            .await?
-            .error_for_status()
-            .map_err(|e| anyhow::anyhow!("创建 GitLab 仓库 {owner}/{name} 失败：{e}"))?;
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err = super::status_err_with_body(
+                &format!("创建 GitLab 仓库 {owner}/{name}"),
+                resp,
+                &[self.token.as_str()],
+            )
+            .await;
+            return Err(super::scope_hint(
+                err,
+                status,
+                "GitLab 创建仓库需令牌具备 api 写权限（只读 scope 会回 403）；个人命名空间还可能受「用户项目数上限」或新用户限制",
+            ));
+        }
         tracing::info!(owner, name, private, "已在 GitLab 创建仓库");
         Ok(())
     }
@@ -816,6 +829,36 @@ mod tests {
         assert!(text.contains("Owner"), "应提示需 Owner 角色：{text}");
         assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
         del.assert_async().await;
+    }
+
+    // 建仓失败须透传 GitLab 响应体原文（如缺 api scope / 项目数上限）并追加权限提示。
+    #[tokio::test]
+    async fn create_repo_403_passes_through_body_with_scope_hint() {
+        let mut server = mockito::Server::new_async().await;
+        let create = server
+            .mock("POST", "/api/v4/projects")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"403 Forbidden - Your account has reached its project limit"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let text = provider
+            .create_repo("jetsung", "demo", false, "描述")
+            .await
+            .expect_err("403 应上抛")
+            .to_string();
+        assert!(text.contains("jetsung/demo"), "{text}");
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(
+            text.contains("project limit"),
+            "应透传平台原文原因：{text}"
+        );
+        assert!(text.contains("api"), "应提示令牌 scope：{text}");
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        create.assert_async().await;
     }
 
     #[test]

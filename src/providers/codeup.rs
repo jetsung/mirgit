@@ -13,7 +13,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use reqwest::{Client, Method};
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -136,7 +136,7 @@ impl From<CodeupRepo> for RepoSummary {
 
 /// 云效平台 provider。
 pub struct CodeupProvider {
-    client: Client,
+    client: super::ApiClient,
     /// API 域名（默认 `https://openapi-rdc.aliyuncs.com`）。
     domain: String,
     token: String,
