@@ -1,0 +1,1429 @@
+
+
+
+<!doctype html>
+<html lang="zh" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="多平台 Git 仓库纯 API 管理器：在一个界面管理 Gitea &#x2f; Forgejo &#x2f; GitLab &#x2f; GitHub &#x2f; AtomGit &#x2f; CNB &#x2f; 云效 Codeup 仓库">
+      
+      
+      
+        <link rel="canonical" href="https://mirgit.gcli.cn/SPEC/">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="zensical-0.1.7">
+    
+    
+      
+        <title>MirGit 功能规范（SPEC） - MirGit</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../assets/stylesheets/modern/main.eb881c21.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,500,500i,700,700i%7CJetBrains+Mono:400,400i,700,700i&amp;display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce((e,t)=>(e<<5)-e+t.charCodeAt(0),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        跳转至
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="页眉">
+    <a href="./.." title="MirGit" class="md-header__button md-logo" aria-label="MirGit" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">导航栏</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            MirGit
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              MirGit 功能规范（SPEC）
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="切换到浅色模式"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="切换到浅色模式" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun-moon" viewBox="0 0 24 24"><path d="M12 2v2M14.837 16.385a6 6 0 1 1-7.223-7.222c.624-.147.97.66.715 1.248a4 4 0 0 0 5.26 5.259c.589-.255 1.396.09 1.248.715M16 12a4 4 0 0 0-4-4M19 5l-1.256 1.256M20 12h2"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="切换到深色模式"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="切换到深色模式" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="切换到跟随系统"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="切换到跟随系统" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">查找</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="查找">
+  <button type="button" class="md-search__button">
+    查找
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/jetsung/mirgit" title="前往仓库" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jetsung/mirgit
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="导航栏" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="./.." title="MirGit" class="md-nav__button md-logo" aria-label="MirGit" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    MirGit
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jetsung/mirgit" title="前往仓库" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    jetsung/mirgit
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="./.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  首页
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../01-architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  架构设计
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../02-getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  快速开始
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../03-configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  配置参考
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../04-providers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  平台提供商
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../API/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  上游平台 API
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../05-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  REST API
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../06-development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  本地开发
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="目录">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      目录
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        1. 产品定位
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        2. 配置存储
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        3. 仓库缓存
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4. 平台支持
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4. 平台支持">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#41-gitea" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4.1 Gitea
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#42-forgejo" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4.2 Forgejo
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#43-github" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4.3 GitHub
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#44-atomgit" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4.4 AtomGit
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#45-gitlab" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4.5 GitLab
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#46-cnb" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4.6 CNB
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#47-codeup" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        4.7 Codeup（阿里云云效）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6. 用户界面
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="6. 用户界面">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#61" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.1 主页面与布局
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#62" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.2 左侧平台栏
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#63" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.3 顶部栏
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#64" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.4 中央仓库表
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#65" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.5 平台添加/编辑（弹窗）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#67" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.7 设置菜单与底部信息栏
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#69" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.9 弹出窗体通用
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#610-toast" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.10 提示与 toast
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#611" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.11 仓库删除（远端，不可逆）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#612" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.12 应用图标与站点品牌
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        7. 异步与响应性
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        8. 安全与凭据
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        9. 错误处理
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+                
+
+
+
+  
+
+
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+  
+  
+
+
+<h1 id="mirgit-spec">MirGit 功能规范（SPEC）<a class="headerlink" href="#mirgit-spec" title="Permanent link">&para;</a></h1>
+<p>本文件是 MirGit 的<strong>完整功能规范</strong>，与实现语言、框架无关：任何编程语言依据本文件
+即可复刻一个行为一致的应用。实现侧的工程约束（Rust 特定、crate 选型等）见
+<a href="https://github.com/jetsung/mirgit/blob/dev/AGENTS.md">AGENTS.md</a>；两者冲突时，功能行为以本文件为准。</p>
+<hr />
+<h2 id="1">1. 产品定位<a class="headerlink" href="#1" title="Permanent link">&para;</a></h2>
+<p>MirGit 是<strong>多平台 Git 仓库的纯 API 管理器</strong>：</p>
+<ul>
+<li>通过远程平台 REST API 读取仓库元数据、更新仓库设置、校验/创建目标仓库；</li>
+<li><strong>绝不执行本地 <code>git</code> 命令</strong>（clone/push 等）；服务端<strong>零子进程</strong>：打开外部链接由
+  前端 <code>window.open</code> 完成，后端 <code>/api/open-in-browser</code> 仅校验并回传目标 URL；</li>
+<li>定位是"服务端配置"：配置源平台使其原生完成同步，或确保目标仓库存在且权限正确；</li>
+<li>Web 应用：浏览器访问的 SPA；任何请求与交互不阻塞界面响应。</li>
+</ul>
+<h2 id="2">2. 配置存储<a class="headerlink" href="#2" title="Permanent link">&para;</a></h2>
+<ul>
+<li>载体：<strong>SQLite</strong>（数据目录下的应用数据库，见部署说明）；平台条目、全局设置、
+  管理员口令哈希与仓库缓存全部落库，不读写本地 JSON 配置文件。</li>
+<li>平台条目结构见 §4；全局设置（如 <code>request_timeout_secs</code>）以键值形式存放。</li>
+<li><strong>向后兼容</strong>：新增字段必须容许缺失（缺省值）；未知键忽略。</li>
+</ul>
+<h2 id="3">3. 仓库缓存<a class="headerlink" href="#3" title="Permanent link">&para;</a></h2>
+<ul>
+<li>载体：SQLite <code>repo_cache</code> 表，按 <code>platform_id</code> 每平台一行，值为仓库摘要 JSON 数组。</li>
+<li>每平台一份快照；<strong>刷新成功后</strong>覆写；拉取失败不写。</li>
+<li>启动时全量加载；切换平台立即显示该平台缓存。</li>
+<li>删除平台时删除其缓存行。</li>
+</ul>
+<h2 id="4">4. 平台支持<a class="headerlink" href="#4" title="Permanent link">&para;</a></h2>
+<p>应用抽象统一的能力集，每个平台一份实现：</p>
+<table>
+<thead>
+<tr>
+<th>能力</th>
+<th>语义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fetch_repos</td>
+<td>分页拉取<strong>当前令牌用户拥有的仓库</strong>直到空页；<strong>只保留有管理权限的仓库</strong></td>
+</tr>
+<tr>
+<td>get_repo_details</td>
+<td>单仓库详情（不存在返回 404 语义）</td>
+</tr>
+<tr>
+<td>repo_exists</td>
+<td>目标仓库存在性（200/404）</td>
+</tr>
+<tr>
+<td>update_repo_metadata</td>
+<td>更新 description / 主页 / 可见性</td>
+</tr>
+<tr>
+<td>create_repo</td>
+<td>建仓：owner 等于配置用户名走个人端点，否则组织/群组端点</td>
+</tr>
+<tr>
+<td>delete_repo</td>
+<td>删除仓库（<strong>不可逆</strong>，UI 侧必须先二次确认）；每个平台都必须各自实现</td>
+</tr>
+</tbody>
+</table>
+<p>列表展示统一使用 <strong><code>org/repo</code> 全路径（含子孙级）</strong>：
+Gitea/Forgejo/GitHub 用 <code>full_name</code>；GitLab/Codeup 用 <code>path_with_namespace</code>
+（<strong>Codeup 例外</strong>：剥离首段组织名，仅剥离显示层，数据层保留完整归属路径）；
+AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失时由请求路径或命名空间回退推导。</p>
+<h3 id="41-gitea">4.1 Gitea<a class="headerlink" href="#41-gitea" title="Permanent link">&para;</a></h3>
+<ul>
+<li>API 根 <code>{base_url}/api/v1</code>（base_url 站点根或含 <code>/api/v1</code>，自动归一化）</li>
+<li>鉴权 <code>Authorization: token &lt;t&gt;</code></li>
+<li>列表 <code>GET /user/repos?page=&amp;limit=</code>；详情/存在性 <code>GET /repos/{owner}/{repo}</code>；
+  更新 <code>PATCH /repos/{owner}/{repo}</code> <code>{description, website, private}</code>；
+  建仓 <code>POST /user/repos</code> 或 <code>POST /orgs/{owner}/repos</code> <code>{name, private, auto_init}</code></li>
+<li>权限过滤：<code>permissions.admin == true</code></li>
+<li>删除仓库 <code>DELETE /repos/{owner}/{repo}</code>（204 即成功；路径段按需转义）</li>
+<li>推送镜像：列表 <code>GET /repos/{owner}/{repo}/push_mirrors</code>；创建
+  <code>POST /repos/{owner}/{repo}/push_mirrors</code> <code>{remote_address, remote_username, remote_password, interval, sync_on_commit}</code>；
+  删除 <code>DELETE /repos/{owner}/{repo}/push_mirrors/{remote_name}</code>。
+  <strong><code>interval</code> 是平台必填</strong>：服务端先 <code>time.ParseDuration</code> 校验，缺省（空串）直接 400，
+  本项目<strong>恒发 <code>"0"</code></strong>——<code>0</code> 既绕过实例下限（判定条件 <code>interval != 0 &amp;&amp; interval &lt; Mirror.MinInterval</code>）
+  又不进周期队列（条件 <code>interval != 0</code>），即<strong>不做周期重推</strong>；同步完全由 <code>sync_on_commit</code>
+  触发，故其<strong>恒为 <code>true</code></strong>，不得由目标平台的网页令牌（AtomGit 专有概念）推导——
+  两者同时为假会得到一条永不推送的僵尸镜像。<code>remote_address</code> 不得含凭据，
+  凭据拆进 <code>remote_username</code>/<code>remote_password</code>。</li>
+</ul>
+<h3 id="42-forgejo">4.2 Forgejo<a class="headerlink" href="#42-forgejo" title="Permanent link">&para;</a></h3>
+<ul>
+<li>与 Gitea 同构（源自同一 v1 API），但<strong>独立实现</strong>：Forgejo 已与 Gitea 硬分叉，
+  允许未来接口/字段差异各自演进；行为当前同 §4.1（含删除仓库 <code>DELETE /repos/{owner}/{repo}</code>）。</li>
+<li>推送镜像契约同 §4.1（含 <code>interval</code> 恒 <code>"0"</code>、<code>sync_on_commit</code> 恒 <code>true</code>）；
+  Forgejo 把「<code>interval</code> 解析失败」与「短于 <code>Mirror.MinInterval</code>」合并为同一个 400 分支，
+  且额外校验 <code>remote_address</code> <strong>不得内嵌凭据</strong>（含 <code>user:token@</code> 会被直接拒绝）。</li>
+</ul>
+<h3 id="43-github">4.3 GitHub<a class="headerlink" href="#43-github" title="Permanent link">&para;</a></h3>
+<ul>
+<li>API 根 <code>https://api.github.com</code>；GHE 自建 <code>{base}/api/v3</code></li>
+<li>鉴权 <code>Authorization: token &lt;t&gt;</code> + <code>Accept: application/vnd.github.v3+json</code></li>
+<li>列表 <code>GET /user/repos?page=&amp;per_page=</code>；详情/存在性 <code>GET /repos/{owner}/{repo}</code>；
+  更新 <code>PATCH /repos/{owner}/{repo}</code> <code>{description, homepage, private}</code>；
+  建仓 <code>POST /user/repos</code> 或 <code>POST /orgs/{owner}/repos</code> <code>{name, private, auto_init}</code></li>
+<li>权限过滤：<code>permissions.admin == true</code></li>
+<li>删除仓库 <code>DELETE /repos/{owner}/{repo}</code>（<strong>须跟随 301/307</strong>：仓库改名后平台以重定向
+  给出新路径，不跟随会把删除请求丢在旧地址上；令牌需 <code>delete_repo</code> scope
+  或细粒度令牌 Administration: write）</li>
+</ul>
+<h3 id="44-atomgit">4.4 AtomGit<a class="headerlink" href="#44-atomgit" title="Permanent link">&para;</a></h3>
+<ul>
+<li>API 根 <code>https://api.atomgit.com/api/v5</code></li>
+<li>鉴权 <code>Authorization: Bearer &lt;t&gt;</code></li>
+<li>列表 <code>GET /user/repos?page=&amp;per_page=</code>（响应 <code>private</code> 为布尔、归属在 <code>namespace.path</code>）；
+  <strong>响应中的 <code>path</code> 为仓库 URL 路径段，可与显示名 <code>name</code> 不同</strong>（如 <code>name=UniDNS</code>、<code>path=unidns）。
+  镜像场景（目标仓库路径初值、镜像 URL、推送镜像 list/create/delete 的源项目标识、源仓库网页地址）
+  一律使用</code>path<code>，缺失时回退</code>name<code>；**详情/更新/删除等其余操作同样用</code>path<code>**——</code>name<code>是显示名
+  （如</code>FlowAnvil<code>对应 URL 段</code>.github<code>），用它寻址会 404。更新载荷的</code>name` 字段是显示名，
+  由 provider 先取一次详情回填，不把显示名改成路径段。</li>
+<li><strong>归属取 <code>namespace.path</code>（<code>full_name</code> 首段），不是 <code>owner.login</code></strong>：AtomGit 的 <code>owner</code> 是仓库创建者，
+  仓库转移到其他用户/组织后它不变，用它寻址可能命中同名的旧项目（详情/镜像列表/删除都会错）。
+  <code>namespace</code> 缺失时按 <code>full_name</code> 去掉末段推导。刷新仓库列表后，镜像目标初值随之更新——
+  所有平台的目标行都以源仓库当前归属为 owner（Codeup 有团队前缀时为 <code>&lt;团队前缀&gt;/&lt;源归属&gt;/&lt;仓库名&gt;</code>，
+  其余平台为 <code>&lt;源归属&gt;/&lt;仓库名&gt;</code>；源归属缺失时才退回目标平台用户名）；
+  已存在的推送镜像仍按其 URL 路径回填、保持原地址。</li>
+<li>详情/存在性 <code>GET /repos/{owner}/{repo}</code>；
+  更新 <code>PATCH /repos/{owner}/{repo}</code>（载荷依据上游 AtomGit OpenAPI「更新仓库设置」：
+  <code>{name 必填, description, homepage, private 布尔}</code>）</li>
+<li><strong>推送镜像</strong>：列表 <code>GET /repos/{owner}/{repo}/push_remote_mirrors</code>（响应含
+  url/force/is_private/失败次数/时间戳）；<strong>创建</strong>走网页端内部 API
+  <code>POST web-api/api/v2/projects/{数字 project id}/push_remote_mirrors</code>
+  （载荷 <code>{project_id: 数字 id, url: base64(带凭据目标URL), force}</code>；需<strong>网页令牌</strong>鉴权 +
+  浏览器 UA/Referer/Origin 过 WAF）。<strong>项目必须用数字 id 寻址</strong>（取 <code>GET /repos/{owner}/{repo}</code>
+  的 <code>id</code>）：路径形式 <code>{owner}%2F{repo}</code> 在仓库名含点（如 <code>.github</code>）时会被 CloudWAF 拦成
+  <strong>418 teapot</strong>，删除端点同理；列表随镜像加载同步到仓库缓存的
+  <code>push_mirrors</code> 字段并落盘，支持弹窗内手动刷新。
+  <strong>创建推送镜像受平台速率限制：滑动一分钟内最多 5 次</strong>——客户端在发起创建前主动排队
+  （窗口已满则等到最早一次移出窗口再发），而非撞上限后被平台拒绝；该窗口跨仓库、
+  跨次操作共享计数（一次点「添加」只对单个平台创建一条镜像，不再有批量分块）；
+  超出限额的请求在发出前等待限额释放，等待期间向 UI 回报进度。
+  另有一条<strong>总量限制：单个仓库同时最多存在 5 条推送镜像</strong>（与「每分钟 5 次」是两回事——
+  前者数的是仓库里的镜像条数，后者数的是一分钟内的创建请求数）。已有 5 条时客户端
+  <strong>不再发起任何创建</strong>（既省去一次必然被拒的请求，也不白占每分钟额度），并提示
+  「先移除一条再添加」；条数按已加载的镜像列表统计，列表未加载时不拦截
+  （那时创建按钮本就禁用）</li>
+<li>建仓 <code>POST /user/repos</code> 或 <code>POST /orgs/{owner}/repos</code>
+  <code>{name, path, public, auto_init, default_branch: "main", description}</code>（<code>public</code> 数字、与 private 取反）</li>
+<li>权限过滤：单数 <code>permission.admin == true</code></li>
+<li>删除仓库 <code>DELETE /repos/{owner}/{repo}</code>（<strong>已实测有效</strong>：真实删除成功返回 2xx）</li>
+</ul>
+<h3 id="45-gitlab">4.5 GitLab<a class="headerlink" href="#45-gitlab" title="Permanent link">&para;</a></h3>
+<ul>
+<li>API 根 <code>{base_url}/api/v4</code></li>
+<li>鉴权 <code>PRIVATE-TOKEN: &lt;t&gt;</code></li>
+<li>列表 <code>GET /projects?membership=true&amp;min_access_level=40&amp;page=&amp;per_page=</code>
+  （<strong>服务端过滤 Maintainer+</strong>；项目路径参数中 <code>/</code> 编码 <code>%2F</code>；支持子群组）</li>
+<li>详情/存在性 <code>GET /projects/{url-encoded path}</code>；
+  更新 <code>PUT /projects/{path}</code> <code>{description, visibility}</code>（<code>"private"</code>/<code>"public"</code>；<strong>令牌需 <code>api</code> scope</strong>）</li>
+<li>建仓 <code>POST /projects</code> <code>{name, path, description, visibility, namespace_id?}</code>：
+  owner 为配置用户名时省略 <code>namespace_id</code>；否则经
+  <code>GET /namespaces?search=</code> 按 <code>full_path</code> 大小写不敏感匹配</li>
+<li>删除仓库 <code>DELETE /projects/{url-encoded path}</code>（<strong>202 即成功</strong>；删除后项目进入回收站，
+  需令牌 <code>api</code> scope 且当前用户为 Owner）</li>
+</ul>
+<h3 id="46-cnb">4.6 CNB<a class="headerlink" href="#46-cnb" title="Permanent link">&para;</a></h3>
+<ul>
+<li>API 根 <code>https://api.cnb.cool</code></li>
+<li>鉴权 <code>Authorization: &lt;t&gt;</code>（无 Bearer 前缀）+ <code>Accept: application/vnd.cnb.api+json</code></li>
+<li>列表 <code>GET /user/repos?page=&amp;page_size=</code>（<strong>当前令牌用户的仓库</strong>；注意 <code>/{owner}/-/repos</code>
+  会按 owner 字面拉取，owner 必须来自配置用户名）；响应 <code>path</code> 即 <code>org/repo</code> 全路径</li>
+<li>详情/存在性 <code>GET /{owner}/{repo}</code>（<strong>令牌需含 <code>repo-basic-info:r</code> 等 scope</strong>，否则 403）；
+  更新 <code>PATCH /{owner}/{repo}</code> <code>{description, visibility}</code></li>
+<li>建仓 <code>POST /{owner}/-/repos</code> <code>{name, description, visibility}</code>（<code>"public"</code>/<code>"private"</code>）</li>
+<li>删除仓库 <code>DELETE /{owner}/{repo}</code>（<strong>路径无 <code>/-/</code> 段</strong>，与建仓不同形）；
+  <strong>必须携带 <code>x-cnb-identity-ticket</code> 请求头，值为空也要发</strong>——缺该头平台直接拒绝删除；
+  应用内不做微信授权，故恒发空值占位。需令牌 <code>repo-delete:rw</code>；
+  <strong>scope 不足时 CNB 回的是 401</strong>（<code>{"detail":"Authentication error: Access denied. Not enough scope. …","status":401}</code>）
+  而非 403，权限提示须同时覆盖 401/403 并原样透传 <code>detail</code>。
+  <strong>删除被拒的常见原因是组织管控</strong>：CNB 把「通过 Open API 删除组织下资源」归入「危险操作」且默认关闭，
+  未开启时删除必然失败。设置页为 <code>https://cnb.cool/&lt;组织&gt;/-/settings/groupControl</code>
+  （多级归属取路径首段的顶层组织）。应用侧的做法：删除确认窗<strong>多一行说明 + 一键跳转该设置页</strong>，
+  失败提示里也点名这个开关（详见 §6.11）。</li>
+</ul>
+<h3 id="47-codeup">4.7 Codeup（阿里云云效）<a class="headerlink" href="#47-codeup" title="Permanent link">&para;</a></h3>
+<ul>
+<li>API 根 <code>https://openapi-rdc.aliyuncs.com</code></li>
+<li>鉴权 <code>x-yunxiao-token: &lt;t&gt;</code>，且必须带 <code>Referer</code>/<code>Origin: https://codeup.aliyun.com</code></li>
+<li>组织列表 <code>GET /oapi/v1/platform/organizations?perPage=100</code>（组织 <code>id</code> 为字符串）</li>
+<li>群组列表 <code>GET /oapi/v1/codeup/organizations/{orgId}/namespaces</code>
+  （按 <code>pathWithNamespace</code>/<code>fullPath</code> 大小写不敏感匹配完整 owner 路径）</li>
+<li>仓库列表 <code>GET /oapi/v1/codeup/organizations/{orgId}/repositories?page=&amp;pageSize=</code>
+  （合并全部组织；可见性 <code>visibility</code> 字符串或数字级别 0 私有/10 企业内/20 开源；
+  网页地址由 <code>httpUrlToRepo</code> 去 <code>.git</code> 推导）</li>
+<li>建仓 <code>POST /oapi/v1/codeup/organizations/{orgId}/repositories</code>
+  <code>{name, path, namespace_id, visibility_level, description}</code>（三步：组织→群组→建仓；
+  owner 为多段路径时必须命中对应群组，<strong>查不到群组直接报错</strong>，不得带空 <code>namespace_id</code>
+  把仓库静默建到组织根；owner 为单段时才省略群组查询、传 <code>null</code>）</li>
+<li><strong>不支持推送镜像（仅指作为镜像源）</strong>：Codeup 的仓库不能挂推送镜像，其编辑弹窗<strong>不出现
+  「仓库镜像」页签</strong>；Codeup <strong>仍可作为其他平台仓库的镜像目标</strong>（与 GitHub/CNB 一样照常出现在目标表格里，
+  写入由源平台发出，Codeup 侧只需要仓库存在或可建仓）</li>
+<li>更新 <code>PUT /oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}</code>（<strong>PUT，PATCH 不可用</strong>）</li>
+<li>删除仓库 <code>DELETE /oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}</code>：
+  <strong>路径要的是内部数字 id 而非 <code>owner/repo</code></strong>，故先按「仓库名 + 完整归属路径」在组织仓库列表里
+  解析出 id（匹配不到即报错、<strong>不发起任何 DELETE</strong>，防同名不同群组误删）；
+  云效写操作会在权限不足时回 <strong>200 + <code>{"result":false}</code></strong>，因此 2xx 还必须校验 <code>result == true</code>
+  才算删除成功，否则取 <code>errorMessage</code>/<code>message</code>/<code>errorCode</code> 作为原因上抛。</li>
+<li><strong>显示路径剥离首段组织名</strong>（组织与内部群组常同名，<code>jetsung/jetsung/x</code> 显示为 <code>jetsung/x</code>）；
+  数据层保留完整归属路径供 API 调用</li>
+</ul>
+<h2 id="6">6. 用户界面<a class="headerlink" href="#6" title="Permanent link">&para;</a></h2>
+<h3 id="61">6.1 主页面与布局<a class="headerlink" href="#61" title="Permanent link">&para;</a></h3>
+<ul>
+<li>页面布局：两栏 + 顶栏：左侧平台栏 / 顶部栏 / 中央仓库表；
+  <strong>没有独立的右侧编辑器面板</strong>——仓库编辑统一经右键菜单「编辑」打开的仓库编辑弹窗（§6.7）。</li>
+<li>亮色主题；中文界面。</li>
+<li><strong>可点击控件的鼠标指针</strong>：界面上<strong>所有按钮类控件</strong>（含页签、可点击标签、下拉框）
+  以及仓库表的<strong>可排序列头</strong>，鼠标悬停时指针统一变为<strong>手型（点击手势）</strong>，鼠标移开后恢复普通箭头；
+  禁用状态的按钮不额外处理（沿用同一手势提示）。</li>
+</ul>
+<h3 id="62">6.2 左侧平台栏<a class="headerlink" href="#62" title="Permanent link">&para;</a></h3>
+<ul>
+<li>顶部：标题「平台」+ 平台列表（<code>名称 (类型)</code> 一行条目）+ 选中平台的
+  站点/API/Token（脱敏）信息；内容随视口高度滚动。
+  <strong>滚动区内没有常显的「添加平台」按钮</strong>——添加入口统一在左下角设置菜单（见 §6.7）。</li>
+<li><strong>信息字段名强调</strong>：「站点：」「API：」「Token：」三个字段名使用加粗样式（<code>strong</code>），值保持弱化次要样式，长 URL 支持换行。</li>
+<li><strong>底部（左下角）固定按钮区</strong>：仅保留「设置」入口（三横图标，无文字），固定在左下角不随列表滚动；
+  点击后在原位浮出菜单（见 §6.7）；「添加平台」已移入该菜单。</li>
+<li>侧栏宽度可拖动调整：<strong>最小 200、最大不超过主窗体宽度的 &#8531;</strong>（保证仓库列表区始终有足大行宽）。</li>
+<li><strong>平台列表支持拖拽排序</strong>：长按左键拖动某平台条目到目标位置后松开即切换顺序
+  （拖动中条目半透明、悬停目标上缘显示插入位置指示线；拖到自身不产生任何动作）；
+  排序结果立即生效并<strong>落盘持久化</strong>（下次启动保持该顺序；保存失败回滚内存顺序并提示）。</li>
+<li><strong>右键平台条目</strong>：菜单「访问 / 编辑 / 删除」——
+  「访问」用浏览器打开站点地址（未填时置灰）；编辑/删除见 §6.5。</li>
+</ul>
+<h3 id="63">6.3 顶部栏<a class="headerlink" href="#63" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>平台：X</code> | 刷新 | 瞬时消息。无静态状态文字（Ready/Loading 不出现）。</li>
+<li>「刷新」触发当前平台的仓库拉取；<strong>选择平台不自动拉取</strong>（仅切换缓存视图）；
+  <strong>切换平台不弹 toast</strong>（切换是轻量操作，toast 会冻结交互打断连续切换），
+  仅顶栏瞬时消息提示缓存状态；toast 只由「刷新」等主动拉取触发。</li>
+<li><strong>页面重载后选中状态恢复</strong>：WebView「重新加载」会清空前端状态，但<strong>后端的平台选中状态是
+  唯一真源</strong>——前端初始化时经 <code>get_selected_platform</code> 恢复选中平台（侧栏高亮、顶栏 <code>平台：X</code>
+  与仓库列表缓存视图三者一致），不得出现「平台未选择却有列表内容」的错位；
+  后端无选中平台时（应用刚启动）列表自然为空。</li>
+<li><strong>刷新进行中</strong>：顶栏不设独立加载指示，改由<strong>长驻（sticky）toast</strong> 提示「正在刷新仓库列表…」；
+  toast 同源全屏拦截层冻结底层交互（含弹窗），拉取结果（成功/失败）toast 到达时顶替之；
+  刷新按钮在拉取期间保持禁用（防重复触发）。</li>
+<li><strong>瞬时消息截断与悬停全文</strong>：刷新按钮右侧的瞬时消息超出可用宽度时截断显示（<code>truncate()</code>），避免挤出其他顶栏控件；鼠标悬停以 tooltip 显示完整内容（类似 HTML <code>title</code>），对普通提示与错误消息均生效。</li>
+</ul>
+<h3 id="64">6.4 中央仓库表<a class="headerlink" href="#64" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>仓库勾选与批量入口</strong>：表格首列为勾选框（批量操作集，按 <code>full_name</code> 键控）——普通单击切换单行；<strong>Shift+单击</strong>以起点行到当前行（含两端、按当前排序可见行序）圈定进勾选集（只追加不取消，不影响圈外行）；搜索过滤<strong>不清除</strong>既有勾选（被过滤隐藏的勾选仓库仍计入），切换平台时清空。表格上方工具行（搜索框右侧）有「批量设置镜像」按钮：<strong>勾选集为空时禁用</strong>（悬停提示需先勾选仓库），可用时点击打开批量设置镜像弹窗（见 §6.7 镜像小节）。</li>
+<li><strong>列表搜索过滤</strong>：表格上方提供搜索框（hint「搜索仓库路径、描述或可见性」），非空时提供「清除」按钮并显示「显示 N / M 个仓库」计数；大小写不敏感，按仓库路径（<code>full_name</code>）、描述与可见性（支持中文「公开/私有」与英文 <code>public/private</code>，亦支持单字「公/私」）OR 匹配过滤；无匹配时显示「没有匹配的仓库」；切换平台时清空搜索词。</li>
+<li><strong>单列排序</strong>：四个列标题（仓库 / 描述 / 可见性 / 最后更新）均可点击且悬停显示手型；点击某列即成为唯一排序列并首次升序（标题追加 <code>▲</code>），再次点击同列切换降序（<code>▼</code>），点击其他列把唯一排序优先级交给该列；列标题加粗且固定。<strong>「可见性」列宽必须足以容纳排序指示符与文字同行显示</strong>（不得被挤换行）。缺失值规则：描述与最后更新缺失（无值或空白）在升序与降序下均排在末尾；可见性升序公开在前、降序私有在前；最后更新按 ISO 8601 字符串字典序比较；排序稳定。</li>
+<li><strong>「仓库」列</strong>：</li>
+<li><strong>最小宽度与自适应</strong>：按内容自动增长，但视口收窄时<strong>不得低于 220 点</strong>，以免仓库名被压成一列竖排；被压缩的是吸收剩余宽度的「描述」列，该列仍可拖拽调整。</li>
+<li><strong>悬停详情卡片（tooltip）</strong>：鼠标悬停在单个仓库名单元格时，以结构化浮层直观呈现仓库详情（严禁多字段混叠为单行）：<ol>
+<li>标题行：加粗完整仓库路径（<code>owner/repo</code>）及 <code>[公开]</code> / <code>[私有]</code> 弱化状态标签；</li>
+<li>字段明细：未截断完整描述（支持自动折行）、主页/网站（若有）、网页地址、最后更新时间；</li>
+<li>推送镜像列表：经分隔线区分，展示推送镜像计数与逐条明细（通过 <code>parse_target</code> 干净展示 <code>host/path</code> 并剥离任何凭据、强制推送标记、同步失败计数）；若无镜像或当前平台不支持推送镜像，展示清晰的弱化状态提示；</li>
+<li>纯展示辅助浮层，<strong>移开鼠标即消失</strong>；在卡片显示期间<strong>右键仓库名时同步消失</strong>（随即弹出
+   上下文菜单，卡片不得压在菜单上方）；均不影响原有单元格的单击选中与右键上下文菜单交互。</li>
+</ol>
+</li>
+<li><strong>最后更新列单行完整显示</strong>（不折行，溢出裁剪），列宽随内容自动撑开。</li>
+<li><strong>描述列</strong>：默认截断为 30 个字符（超出以 <code>...</code> 结尾），悬停 tooltip 显示完整描述（多行按行渲染）；
+  <strong>浏览器最大化时不截断</strong>——完整显示描述（长内容自动折行）。</li>
+<li><strong>右键仓库名</strong>：菜单「访问 / 编辑 / 删除」：</li>
+<li>「访问」浏览器打开仓库页面（来源为平台响应，缺失时由平台站点地址 + owner/repo 推导）；</li>
+<li>「删除」位于「编辑」<strong>下方</strong>，点击<strong>只打开二次确认窗</strong>，绝不在此直接发起删除请求；
+    仓库删除进行中或列表正在加载时该项置灰（见 §6.11）；</li>
+<li>「编辑」打开<strong>仓库信息编辑弹窗</strong>（标签页方式：「仓库信息」与「仓库镜像」两个标签页；
+    <strong>标题（<code>编辑仓库：&lt;仓库名&gt;</code>）加粗</strong>；页签维持「仓库信息 / 仓库镜像」两个可切换标签的原样
+    （不额外加边框/底色，实测那样反而更难辨认），可点击性由<strong>全局手型光标</strong>提示（见 6.1）；
+    <strong>源平台不支持推送镜像时（GitHub/CNB/Codeup）不渲染「仓库镜像」页签</strong>——页签行只剩
+    「仓库信息」，也不再显示「该平台暂不支持推送镜像配置」的占位（没有能力的平台不该给入口）；
+    若状态里残留镜像页签，打开弹窗时一律落回「仓库信息」；
+    页签下方的<strong>字段名（描述 / 主页 / 可见性）加粗</strong>；
+    标题行右侧「✕」图标按钮（悬停提示"关闭"）；
+    <strong>「访问」按钮常驻标签页行最右侧、位于标题行「✕」的正下方</strong>；本次迁移<strong>只移动「访问」</strong>——
+    两个页签选择器（「仓库信息」「仓库镜像」）<strong>保持原位不动</strong>：仍居行左端，
+    原顺序、原外观、原交互。目标随<strong>激活页签</strong>——
+    「仓库信息」页签打开仓库页面；「仓库镜像」页签打开<strong>源仓库的镜像设置页</strong>
+    （平台后缀：AtomGit <code>/setting/mirror</code>，Gitea/Forgejo <code>/settings</code>，
+    GitLab <code>/-/settings/repository#js-push-remote-settings</code>）——该页签只存在于支持推送镜像的平台，
+    因此没有「不支持时回退开仓库页面」的分支；悬停提示随目标（「打开仓库首页」/「打开镜像设置页」）；
+    目标 URL 无法推导时禁用。两个标签页的<strong>内容区内不再有各自的「访问」按钮</strong>
+    （「仓库信息」底部按钮行仅剩居中的「保存」）；
+    <strong>弹窗宽度固定</strong>——行内输入框/按钮等内容变化不得把窗体撑宽/缩窄：
+    弹窗内所有表格的<strong>列宽恒定</strong>（每列占用固定宽度，吸收剩余空间的那一列也仅取剩余宽度、
+    内容超宽时裁剪并悬停提示完整值），任何单列都不得因内容变宽而顶开整个窗体）。<strong>「仓库信息」标签的「保存」直接推送元数据到上游平台</strong>
+    （description / 主页 / 可见性；主页留空即清空；GitLab 平台不支持主页更新，该字段会被忽略），
+    成功后<strong>拉取该仓库最新详情同步到列表行</strong>（身份字段不变，仅更新内容字段），
+    并落盘缓存；失败时顶栏报错且列表保持原值。</li>
+<li>「仓库镜像」标签：推送镜像列表为<strong>表格形式</strong>（表头固定：地址/强制/失败，<strong>不含「创建时间」列</strong>——
+  响应中的 <code>created_at</code> 仅保留于数据层（反序列化与缓存），UI 不渲染；
+  刷新按钮；<strong>镜像列表内不含任何令牌采集入口</strong>——AtomGit 的网页令牌只由用户在平台表单里
+  从浏览器 F12 复制填入，应用不再打开授权页面、不监听本地回调、不做授权码换令牌）；
+  该列表区在<strong>未加载 / 加载中 / 空态</strong>
+  三种状态下必须占据与「表头 + 两行数据」等高的<strong>固定高度区域</strong>（占位文案贴区域顶部、下方补足留白），
+  使点击「刷新」前后窗体高度不跳动（空态文案措辞为「暂无推送镜像（点击下方平台的「添加」即可创建）。」）；
+  目标平台为<strong>固定表头表格</strong>（列出<strong>全部</strong>已配置平台，只排除源平台自身——推送镜像的能力门禁
+  只判<strong>源平台</strong>：源平台不支持时「仓库镜像」页签压根不渲染（连表格占位都不出现）；而 Codeup/GitHub/CNB
+  作为镜像目标照常参与，镜像写入由源平台完成。六列：
+  <strong>平台</strong>（仅名称）/ <strong>平台类型</strong>（所有行都显示，<strong>加粗</strong>）/
+  <strong>目标仓库</strong>（路径输入框，每行都可编辑；初值按目标平台的路径约定生成——<strong>Codeup 为
+  <code>&lt;团队前缀&gt;/&lt;源仓库归属&gt;/&lt;仓库名&gt;</code> 三段</strong>（平台上仓库的真实路径首段是团队名，只拼两段会得到
+  不存在的地址），其余平台为 <code>&lt;源仓库归属&gt;/&lt;源仓库路径段&gt;</code>（<strong>目标行跟随源仓库转移</strong>，不再固定用
+  目标平台用户名；源归属缺失时才退回目标用户名）——<strong>源仓库路径段优先取仓库 URL 路径
+  <code>path</code>，缺失时回退显示名 <code>name</code></strong>（AtomGit 的 <code>name</code> 与 <code>path</code> 可不同，如 <code>UniDNS</code> 与 <code>unidns</code>；
+  用 <code>name</code> 建镜像仓库会被平台按该名字创建为域名仓库）；团队前缀留空时 Codeup 也退回两段形式，
+  <strong>已有镜像的行优先显示已添加镜像的实际路径</strong>——认领判定只要求镜像 URL 的主机与该平台
+  的 git 主机一致（<code>mirrorOwnedByPlatform</code>；不要求路径落在用户名/期望目标命名空间下，路径
+  完全不同如 <code>github.com/idevsig/navhive.git</code> 也认领并回填 <code>idevsig/navhive</code>）。从该平台的镜像
+  URL 中提取（剥域名、剥 <code>.git</code>），而非按规则推导的初值，如已添加
+  <code>https://codeup.aliyun.com/jetsung/jetsung/quota-watch.git</code>
+  则目标仓库显示 <code>jetsung/jetsung/quota-watch</code>；初值优先级为：用户编辑草稿 &gt; 已添加镜像实际路径 &gt; 推导初值）；
+  不拼出多余斜杠；已有镜像的匹配路径优先回填。该初值同时供「添加」拼镜像地址、「创建」检测与
+  建仓、「访问」打开页面与重复镜像判定使用，用户改后一律以输入框当前值为准）/
+  <strong>添加·移除</strong>（该平台的镜像操作按钮，<strong>以语义前景色表达动作语义</strong>）/
+  <strong>访问</strong>（打开目标仓库页面，平台无站点地址或目标路径为空时禁用）/
+  <strong>创建</strong>（建仓按钮）；<strong>表头只标注前三列</strong>，三个动作列不设表头文字（留空占位以对齐）；
+  动作列宽度恒足以让按钮文字单行完整显示，且两种文案占用同一宽度（切换时列宽与窗体宽度都不抖动）；
+  被裁剪的长内容（平台名、镜像地址）悬停显示完整值。
+  <strong>不再使用勾选框与底部的批量「保存」按钮</strong>：镜像增删在行内即时执行——
+  「添加·移除」列按源仓库当前镜像列表决定文案与配色（该平台已有镜像 → 「移除」，
+  用警示/破坏性的红色系；没有 → 「添加」，用强调色），颜色与点击所执行的操作必须始终一致，
+  不允许出现「红色配添加」这类错配；按钮底色保持主题默认，只改文字颜色。
+  （曾要求文案再带 <code>＋</code>/<code>－</code> 符号前缀，用户以「已有配色就不必再加符号」取消。）
+  点一下只对<strong>该平台这一条</strong>镜像发起操作：添加即在源仓库创建指向
+  <code>&lt;host&gt;/&lt;目标 owner&gt;/&lt;仓库&gt;.git</code>（带凭据）的推送镜像，移除即删除该镜像记录；
+  完成后刷新镜像列表并落盘缓存，并以「镜像列表已更新」提示收尾（顶替执行中的常驻提示；
+  若本次操作失败，随后仍会被红色错误提示覆盖）。
+  <strong>操作失败时数据保持不变</strong>：增删失败后重新拉取真实列表推送（列表与「添加·移除」按钮
+  状态以平台实际数据为准）；若列表拉取也失败，则不推送列表事件——前端既不清空
+  「推送镜像」列表、也不把「移除」变回「添加」，保持操作前的状态，仅弹错误提示；
+  执行中标志在该平台的结果事件到达时复位，弹窗不会因此锁死。
+  <strong>执行中标志以后端结果事件为准复位</strong>：镜像增删任务结束（无论成败）即复位执行中标志，
+  允许紧接着的下一次操作；重复触发不被静默丢弃——返回「已有镜像操作执行中，请稍候」的
+  错误提示（静默丢弃会让前端锁定态永远没有事件来解除）。
+  镜像列表<strong>尚未加载或正在加载时该按钮禁用</strong>（悬停提示先点「刷新」）——此时无法判断镜像是否已存在，
+  盲目创建只会白占每分钟创建额度并被平台拒绝。
+  <strong>禁用态仍要一眼可辨</strong>：按钮明显比同状态的可用按钮更暗（不得保留可用态的强调色，否则看起来仍可点击），
+  文案与悬停提示保持不变——禁用是「同一个按钮变暗」，不是「换了一个按钮」。
+  仓库中<strong>镜像条数已达单仓上限 5 条时「添加」也禁用</strong>（悬停提示「先移除一条再添加」），
+  但「移除」仍可用——否则腾不出额度；即便绕过界面，创建请求发出前也会被同样的计数校验拦下。
+  <strong>目标平台未填写用户名时点「添加」只提示、不发请求</strong>（与 AtomGit 缺网页令牌的前置拦截同族）：
+  镜像地址的登录名来自目标平台的用户名，留空会拼出 <code>https://:token@host/…</code> 这类无登录名地址，
+  镜像在平台上创建成功但每次推送都鉴权失败，界面上看不出异常；提示点名该平台并指引到「编辑平台」补填。
+  按钮不禁用——路径可编辑，凭据是否可用只在派发期判定，避免渲染期与派发期两套结论。
+  <strong>「可见性」不常驻列表</strong>（它只在建仓时有意义）：点「创建」后先异步检测目标仓库是否存在——
+  已存在 → 仅提示"已存在，无需创建"，不弹窗；不存在 → 打开**「创建目标仓库」确认弹窗**：
+  标题加粗，正文按「标签：值」逐行列出 —— 目标平台 / 平台类型 / 仓库路径 <code>&lt;owner&gt;/&lt;repo&gt;</code> /
+  仓库可见性（同行 公开·私有 选择，默认公开）——<strong>字段名一律加粗</strong>、取值用常规字重，
+  底部为居中的「创建」「取消」，
+  关闭仅经窗体内按钮；确认后在目标平台按所选可见性建仓，<strong>建仓载荷同时携带源仓库的当前描述</strong>
+  （取仓库缓存行的上游描述而非「仓库信息」标签的未保存草稿，与源仓库保持一致）；
+  两种情况都<strong>不自动设置推送镜像</strong>。
+  <strong>「已存在」的判定按镜像 URL 的主机名（<strong>忽略 <code>user:token@</code> 凭据段</strong>）与归属路径比对</strong>：
+  凭据段属于鉴权信息、不参与归属比较，否则带凭据的镜像永不等于平台主机名，
+  每次点「添加」都会把已有镜像误判为缺失而重复创建（并白占每分钟创建限额）；
+  弹窗尚未加载/加载失败时改用仓库缓存中的镜像快照参与同一比对。
+  <strong>单次操作执行期间整个编辑弹窗被锁定</strong>（覆盖一层拦截区，吃掉全部点击与滚轮——含标题行
+  「✕」、刷新与表格控件——并轻微压暗），直到该请求结束（无论成功或失败）才恢复可点击；
+  失败信息照常经提示呈现。锁定层<strong>不放进度转圈</strong>（压暗锁定本身即执行中反馈，转圈不提供额外信息）。
+  <strong>目标平台表格为固定高度内部滚动</strong>：「目标平台」标题与表格<strong>表头固定</strong>（sticky），不随行滚动；
+  <strong>「添加」「访问」「创建」动作按钮的文字保持一行</strong>（不得被窄列拆成一字一行）；
+  「平台类型」列宽收窄到恰好容纳类型名与表头；镜像标签内<strong>没有「打开镜像设置页」按钮</strong>——
+  镜像设置页入口由标签行最右侧的「访问」承担（随页签切换目标）。</li>
+<li>编辑弹窗打开期间，该仓库的详情响应不覆盖正在编辑的草稿。</li>
+<li>单击仓库名：仅选中仓库（行高亮，便于定位）；<strong>不打开任何编辑面板</strong>——
+  编辑功能唯一入口是右键菜单「编辑」打开的仓库编辑弹窗（§6.7）。</li>
+<li><strong>批量设置镜像弹窗</strong>（页面仓库表勾选 → 工具行「批量设置镜像」按钮打开，见 §6.4）：
+  勾选仓库清单（只读）+ 目标平台勾选列表（源平台除外）+ 三种互斥模式——</li>
+<li><strong>仅更新密钥</strong>：只处理已有镜像的项（先删后加，按本次凭据重建），无镜像项跳过且不发请求；</li>
+<li><strong>添加-追加</strong>：已有项按本次凭据更新、缺失项新增——执行后每仓库目标集合为「原集合 ∪ 勾选平台集」；</li>
+<li><strong>添加-清空原有</strong>：先移除该仓库全部既有镜像再逐平台添加（破坏性，<strong>二次确认窗列明各仓库将被移除的镜像清单</strong>）；
+  「同时创建目标仓库」仅模式 &#8532; 提供（可选可见性，默认公开）：需要新增镜像且目标仓库缺失时先建仓（携带源仓库描述），已存在跳过创建。
+  弹窗为「勾选仓库 × 勾选平台」展示<strong>目标路径预览</strong>（组织映射已生效）与逐项执行状态（进行中/成功/失败/跳过）与结束汇总；
+  执行为<strong>逐仓库逐平台串行</strong>（复用单条命令链路、节流排队与请求总超时），单项失败不中断批次且保持操作前状态；
+  执行期间按钮锁定（「批量执行中…」），结束刷新受影响仓库的镜像缓存。
+  <strong>组织名映射规则</strong>：在「编辑平台」（§6.5）按平台配置「源组织=目标组织」（每行一条，如 <code>idev=idevsig</code>），
+  镜像目标路径推导时源归属的组织段（首段）经该平台映射替换（仅首段）——解决同一源组织在不同目标平台不同名的问题。</li>
+</ul>
+<h3 id="65">6.5 平台添加/编辑（弹窗）<a class="headerlink" href="#65" title="Permanent link">&para;</a></h3>
+<ul>
+<li>字段顺序：<strong>名称 / 平台类型 / 访问地址 / API 基址 / 用户名 /（Codeup：团队前缀）/ 组织映射 / 令牌 /（AtomGit：网页令牌）</strong>。</li>
+<li><strong>组织映射</strong>：多行文本编辑（每行 <code>源组织=目标组织</code>，如 <code>idev=idevsig</code>）；保存时解析为规则列表（非法行忽略），整体覆盖持久化为平台条目字段（旧配置缺省按空映射加载）；批量镜像目标路径推导时源归属的组织段（首段）经该平台映射替换。</li>
+<li><strong>编辑模式只读三项</strong>：平台类型、访问地址、API 基址不可再编辑（与既有令牌/寻址语义绑定；
+  后端保存同样忽略草稿中的这三项并保留既有值）；需变更时删除该平台后重新添加。</li>
+<li><strong>添加模式地址预设</strong>：切换平台类型时自动清空其它表单字段（名称、用户名、团队前缀、
+  组织映射、令牌、网页令牌），访问地址与 API 基址按新类型写入预设：</li>
+<li><strong>固定地址（只读、不可编辑）</strong>：GitHub（<code>https://github.com</code> / <code>https://api.github.com</code>）、
+    AtomGit（<code>https://atomgit.com</code> / <code>https://api.atomgit.com/api/v5</code>）、
+    Codeup（<code>https://codeup.aliyun.com</code> / <code>https://openapi-rdc.aliyuncs.com</code>）；</li>
+<li><strong>默认地址（预填、可改为自建实例地址）</strong>：Gitea（<code>https://gitea.com</code> / <code>https://gitea.com/api/v1</code>）、
+    Forgejo（<code>https://codeberg.org</code> / <code>https://codeberg.org/api/v1</code>）、
+    CNB（<code>https://cnb.cool</code> / <code>https://api.cnb.cool</code>）、
+    GitLab（<code>https://gitlab.com</code> / <code>https://gitlab.com/api/v4</code>）。</li>
+<li>打开添加窗体时按初始类型（Gitea）预填默认地址；保存时固定地址类型以预设为准。</li>
+<li><strong>团队前缀仅 Codeup 显示</strong>：镜像目标路径与自动建仓路径的首段（组织/团队名，如 <code>jetsung</code>），
+  可留空（留空时路径退回 <code>&lt;源仓库归属&gt;/&lt;仓库名&gt;</code> 两段）；配置持久化为可选字段，
+  旧配置文件缺该字段时按空串加载。</li>
+<li>名称全局唯一（编辑时排除自身，重复则窗体内错误提示且不关闭）。</li>
+<li><strong>编辑保存保持原排序位置</strong>：编辑已有平台并保存后，该平台在左侧列表中的位置<strong>原地不变</strong>
+  （不得先移除再追加到末尾）；新增平台才追加到列表末尾。</li>
+<li>用户名可留空（建仓端点判定与克隆凭据用）；令牌为密码框。</li>
+<li>保存：成功提示后<strong>关闭窗体</strong>；失败窗体内橙红提示并保持打开，顶栏同步提示。</li>
+<li>平台删除需确认窗；确认后清理平台与仓库缓存并落库，落库失败返回错误提示。</li>
+</ul>
+<h3 id="67">6.7 设置菜单与底部信息栏<a class="headerlink" href="#67" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>设置入口</strong>：左侧栏左下角固定一枚<strong>三横（汉堡）图标</strong>按钮——<strong>不再显示「设置」二字</strong>，
+  图标以水平线绘制（不依赖字体是否含该字符），悬停提示「设置」；按钮尺寸固定，不随状态变化。</li>
+<li><strong>浮出菜单（非模态、无遮罩）</strong>：点击图标在其<strong>正上方</strong>浮出纵向列表「添加平台」「全局设置」
+  （入口固定于视口左下角，菜单必须<strong>向上弹出</strong>，向下弹出会整体落在视口外而不可见），
+  形态与常见软件的左下角菜单一致：</li>
+<li><strong>没有半透明 backdrop</strong>，主界面在菜单打开期间仍可正常看到；</li>
+<li>再次点击图标即收起（开/合切换）；点击菜单<strong>外部</strong>任意处或按 Esc 也收起；</li>
+<li>点击菜单项时<strong>菜单先收起</strong>，随后打开对应窗体（添加平台 / 全局设置），不保留菜单；</li>
+<li>菜单不再有独立的「关闭」条目（收起经上述任一方式完成）；</li>
+<li>菜单的开合状态是<strong>唯一来源</strong>（由 UI 框架的弹出层自身记忆持有），应用侧不再另设布尔字段。</li>
+<li><strong>底部信息栏</strong>：主内容区底部（仓库表下方）居中展示一行信息（参考 unidns）：
+  <code>© 2026 MirGit · GitHub · AtomGit · Documents</code>，三个链接依次指向项目 GitHub 仓库、
+  AtomGit 仓库与文档站 <code>https://mirgit.gcli.cn</code>（新窗口打开，<code>noopener noreferrer</code>）；
+  上边框分隔线、弱化色、12px 加粗；链接默认无下划线，悬停时显示下划线并转主题色。
+  不再有独立的「关于」弹窗。</li>
+<li><strong>全局设置弹窗</strong>：使用 <code>Modal</code>，标题「全局设置」，唯一字段为<strong>单次 HTTP 请求超时秒数</strong>
+  （输入框 + 范围说明）；合法范围 <strong>1–600 秒</strong>（前端与后端双重校验，非法值窗体内提示且保持打开），
+  <strong>默认 30 秒</strong>（旧配置文件缺省该字段时回退 30，向后兼容）。该超时是<strong>请求总超时</strong>
+  （从发起连接到响应体读取完成的全程计时，<code>RequestBuilder::timeout</code> 实现——
+  不能只用 <code>ClientBuilder::timeout</code>：那只是空闲超时，服务端持续慢速吐数据时永不触发），
+  <strong>所有平台 API 请求共用</strong>（列表/详情/更新/删除/镜像等）；保存后<strong>立即生效</strong>
+  （之后构建的所有请求客户端都使用新值）并<strong>落盘持久化</strong>，下次启动保持。
+  保存成功提示「全局设置已保存：请求超时 N 秒」并关闭窗体。</li>
+<li><strong>与全局提示层的层级关系</strong>：浮出菜单位于普通前景层，全局 toast 的拦截层仍在其上——
+  toast 显示期间菜单不可点击（与所有前景窗体一致，不为菜单开例外）。</li>
+</ul>
+<h3 id="69">6.9 弹出窗体通用<a class="headerlink" href="#69" title="Permanent link">&para;</a></h3>
+<ul>
+<li>所有弹出窗体使用<strong>模态对话框容器</strong>：<strong>每次打开相对主窗体居中</strong>（锚点固定，
+  不继承上次位置、不可拖动），自带<strong>半透明黑色 backdrop（alpha 110）拦截底层一切点击</strong>。</li>
+<li>自绘标题行（heading）；内容区随窗体自适应。</li>
+<li>背景点击与 Esc <strong>不</strong>关闭窗体（避免误触丢失输入）；关闭仅经窗体内按钮，
+  窗体全部关闭后 backdrop 消失。</li>
+<li><strong>唯一例外</strong>：左下角设置菜单是<strong>浮出列表而非弹窗</strong>——无 backdrop、不居中、贴着入口按钮展开，
+  点外/Esc/再点图标即收起（见 §6.7）；它打开的全局设置窗体仍遵循上述模态规则。</li>
+</ul>
+<h3 id="610-toast">6.10 提示与 toast<a class="headerlink" href="#610-toast" title="Permanent link">&para;</a></h3>
+<ul>
+<li>瞬时消息显示于顶部栏（配置保存成功/失败、拉取结果、浏览器打开失败等）。</li>
+<li>表单校验失败同时显示于窗体内部（醒目颜色）。</li>
+<li><strong>toast 浮动提示</strong>：操作反馈（创建/保存/镜像等）以浮动 toast 呈现——主窗体相对居中，
+  成功绿 / 失败红；<strong>自动消失时长只有一个值（4 秒），错误提示与普通提示相同</strong>——错误不再单独延长
+  （曾给错误延长到 12 秒，因为下面的全屏拦截层会把冻结时间一并拉长到 12 秒，已取消）；
+  「执行中」类提示持续显示直到被下一条结果顶替（如顶栏「刷新」触发的
+  「正在刷新仓库列表…」：该长驻 toast 的全屏拦截层在拉取期间<strong>冻结底层全部交互</strong>，
+  拉取成功/失败的结果 toast 到达时顶替之并解除冻结；期间顶栏「刷新」按钮保持禁用，防重复触发）。
+  toast <strong>带完整四边框</strong>（描边 + 圆角 + 内边距），宽度<strong>同时有下限与上限</strong>（均随视口缩放）：
+  下限使一句短提示不再被窄容器拆成两三行、长短消息视觉宽度一致；上限使<strong>超长的失败信息
+  在框内折行</strong>，而不是撑成一整行冲出屏幕（否则右边框与后续文字都看不见）。</li>
+<li><strong>toast 可手动关闭（仅成功 / 失败两种形态）</strong>：这两种形态在浮层右上角悬挂圆形「✕」
+  关闭钮——半悬出框外（气泡角标式）、深色底白叉、悬停提示「关闭」且悬停/按下有提亮反馈；
+  点击立即清除提示，底层交互随之恢复。<strong>手动关闭只提前结束本次提示</strong>，
+  其余行为不变——4 秒自动消失照旧。点击消息文本区域本身不产生任何动作，
+  也不会穿透到被冻结的底层。</li>
+<li><strong>「执行中」（长驻）形态不可手动关闭</strong>：不渲染「✕」关闭钮，只能由结果提示顶替或
+  任务自然结束消失——防止任务执行期间被误点/恶意中断；拦截层冻结语义不变
+  （与 toast 同源同寿）。</li>
+<li><strong>toast 显示期间底层窗体一律不可交互</strong>（固定约束）：只要 toast 还在屏上，全屏拦截层就
+  一直生效，<strong>覆盖点击、拖拽与滚轮，并吃掉 hover</strong>（底层控件不得被激活/高亮），
+  覆盖范围包含所有弹出窗体（编辑弹窗、确认窗等），层级必须高于弹窗；
+  <strong>提示消失后交互才恢复</strong>：拦截层与 toast 同源同寿，停留多久就冻结多久。</li>
+</ul>
+<h3 id="611">6.11 仓库删除（远端，不可逆）<a class="headerlink" href="#611" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>删除对象是远端仓库</strong>：只通过平台 REST API 发出删除请求；本应用是纯 API 管理器，
+  不存在「删除本地副本」的语义，也不得执行任何本地命令。</li>
+<li><strong>入口</strong>：仓库表右键菜单「删除」（位于「编辑」下方）。
+  <strong>不按平台做能力门禁</strong>：所有平台一律照常发起删除，失败呈现平台原文。</li>
+<li><strong>平台专有的前置说明行</strong>：确认窗在通用文案下<strong>再补一行</strong>，仅对「删除受平台开关/回收站影响」的平台渲染——
+  GitLab：删除后进入回收站、管理员可恢复；
+  CNB：若删除被拒，多为组织未开启「危险操作 → 允许通过 Open API 删除组织下资源」，
+  该行后附<strong>可点击的跳转按钮</strong>，用系统浏览器打开该组织的
+  <code>…/&lt;组织&gt;/-/settings/groupControl</code>（地址无法推导时整块不渲染，绝不打开错页）。
+  跳转沿用本项目唯一允许的子进程调用（浏览器打开），失败原因写进瞬时消息。</li>
+<li><strong>二次确认窗</strong>（<code>Modal</code>，与其他弹窗同规则：背景点击与 Esc 不关闭）：</li>
+<li>标题「删除仓库」加粗；正文按「字段名：值」逐行、字段名加粗；
+    明确提示销毁范围（仓库及其提交历史无法由本应用恢复），
+    平台有回收站/可恢复期时一并说明（如 GitLab 删除后进入回收站）；</li>
+<li>按钮水平居中：<strong>「确认删除」（危险色前景，与镜像「移除」同一配色语义）+「取消」</strong>；</li>
+<li>确认后才发起删除请求，取消则关窗且零请求。</li>
+<li><strong>执行与互斥</strong>：删除经限流退避包装后异步发出；进行中显示「正在删除仓库 …」的长驻提示，
+  期间<strong>禁用顶栏「刷新」与仓库右键「删除」</strong>（同一时刻只允许一条删除，且防止晚到的列表
+  整表覆盖把已删行拉回）；无论成功或失败，该互斥标志都必须复位，不得永久锁定。</li>
+<li><strong>成功后的收尾</strong>：从内存列表移除该行并<strong>落盘缓存与配置</strong>（指向该仓库的编辑器/编辑弹窗
+  草稿/镜像列表与匹配一并清理）；缓存写入失败时<strong>回滚内存列表</strong>并提示，不留半删状态。</li>
+<li><strong>失败呈现</strong>：平台返回的原文原因必须透传（含响应体里的 <code>message</code>/<code>detail</code>/<code>error</code> 等字段）；
+  权限不足（<strong>401 与 403 都算</strong>，CNB 的 scope 不足回 401）时在原文后追加一句该操作所需的权限/scope，
+  且原文与提示必须拼成<strong>同一条消息</strong>（否则界面只显示其中一句）；错误文案不得含裸令牌。</li>
+</ul>
+<h3 id="612">6.12 应用图标与站点品牌<a class="headerlink" href="#612" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>单一图标资产源</strong>：品牌图标资产为 <code>assets/icons/mirgit.svg</code>；浏览器标签页 favicon 与部署实例品牌资产均由该资产派生，确保同源 artwork。图标采用深色圆角矩形底与青紫渐变对称双弧，在浅色与深色主题下均有良好对比。</li>
+<li><strong>favicon 输出</strong>：<code>GET /favicon.ico</code> 返回内嵌品牌图标（优先 <code>favicon.ico</code>/<code>favicon.png</code>，兜底 <code>mirgit.svg</code> 以 <code>image/svg+xml</code> 输出），浏览器标签页显示该 artwork；前端入口以 <code>/favicon.svg</code> 链接同一资产。</li>
+<li><strong>PWA 安装（manifest）</strong>：<code>frontend/public/</code> 提供 <code>manifest.webmanifest</code>（<code>name</code>/<code>short_name</code> 为 <code>MirGit</code>、<code>start_url</code>/<code>scope</code> 为 <code>/</code>、<code>display: standalone</code>、<code>theme_color</code> <code>#2f6fed</code>、<code>background_color</code> <code>#ffffff</code>）与由品牌 SVG 派生的 <code>icon-192.png</code>/<code>icon-512.png</code>；全部页面 <code>&lt;head&gt;</code> 声明 <code>&lt;link rel="manifest" href="/manifest.webmanifest"&gt;</code>，浏览器地址栏提供安装入口。服务端静态资源 MIME 映射须返回 <code>application/manifest+json; charset=utf-8</code>。</li>
+<li><strong>Service Worker</strong>：<code>/sw.js</code> 仅在<strong>生产构建</strong>注册（<code>frontend/src/lib/pwa.ts</code>，dev 模式不注册以免干扰热更新），只缓存同源静态资源：页面导航网络优先（离线回退缓存），其它静态资源缓存优先（Astro 产物带内容指纹）；<code>/api/</code> 与跨域请求不拦截、不缓存；缓存版本 <code>mirgit-static-v1</code>，激活时清理旧版本。</li>
+</ul>
+<h2 id="7">7. 异步与响应性<a class="headerlink" href="#7" title="Permanent link">&para;</a></h2>
+<ul>
+<li>所有平台 API 网络操作运行于服务端异步任务（tokio），进度经 SSE 事件回推前端；
+  前端请求/响应不阻塞界面。</li>
+<li>事件：仓库列表加载完成、详情加载完成、应用完成、目标校验完成、错误。</li>
+<li>事件到达后前端更新对应平台的状态与缓存。</li>
+<li>同一平台并发刷新以最后请求为准（结果按平台 id 匹配后落位）。</li>
+<li><strong>速率限制自动重试</strong>：平台普遍按每分钟请求数限流，返回 429（或错误文本含
+  <code>rate limit</code> / <code>too many requests</code> / <code>429</code> / 「频繁」等关键字）时<strong>自动退避重试</strong>——
+  首次等 3 秒、其后指数增长并封顶单次 20 秒，累计等待不超过 <strong>2 分钟</strong>窗口
+  （剩余时间不足以完成下一次等待则放弃并上报错误）；每次等待期间向 UI 反馈
+  「命中平台速率限制，N 秒后重试…」。非限流错误（401/403/404/网络失败）<strong>不重试</strong>，直接上报。</li>
+</ul>
+<h2 id="8">8. 安全与凭据<a class="headerlink" href="#8" title="Permanent link">&para;</a></h2>
+<ul>
+<li>令牌在 UI 与日志中<strong>一律脱敏</strong>（仅末 4 位可见，<code>****1234</code> 形式；不足 4 位全掩码）。</li>
+<li>带凭据的克隆 URL（<code>https://username:token@host/owner/repo.git</code>）可由
+  平台条目组装导出，但<strong>禁止写入日志或常驻 UI</strong>。</li>
+<li>平台数据结构不得在 Debug 输出中泄露裸令牌。</li>
+<li><strong>打开外部链接的唯一实现</strong>是前端 <code>api.openInBrowser(url)</code>（内部 <code>window.open(url, "_blank", "noopener")</code>）；
+  服务端 <code>/api/open-in-browser</code> 只校验并回传目标 URL，<strong>零子进程</strong>；UI 里所有
+  「访问 / 前往设置页」类跳转都必须经它，<strong>不得改用富文本超链接等由界面框架自行唤起浏览器的通道</strong>
+  （约束的抓手是前端跳转函数，不是文案）。</li>
+<li>配置文件落盘使用私有权限（0600）。</li>
+</ul>
+<h2 id="9">9. 错误处理<a class="headerlink" href="#9" title="Permanent link">&para;</a></h2>
+<ul>
+<li>任何错误不崩溃应用：以瞬时消息/窗体内提示呈现。</li>
+<li>网络失败、令牌无效（401）、解析失败等均带上下文（端点/页码/原因）。</li>
+<li>配置或缓存落盘失败时<strong>回滚内存状态</strong>，保持数据一致。</li>
+<li><strong>Gitea/Forgejo 的镜像写操作（创建/删除）失败时，错误文案必须带上平台响应体里的原因</strong>，
+  不得只显示状态码——平台侧的策略性拒绝（管理员禁用新建推送镜像、站点地址白名单不通过、
+  令牌权限不足）只有靠原文才能诊断。取值次序：JSON 的 <code>message</code> 与 <code>errors[]</code>（逐条以「；」拼接）
+  → 非 JSON 的纯文本原文 → 都没有（空体或 HTML 错误页）则退回状态码文案（保留 403/404/429 提示）。
+  原文超过 200 字符截断省略；<strong>响应体可能回显凭据，进入文案前必须把已知令牌替换为脱敏形式</strong>。
+  其他平台维持仅状态码的文案。</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  回到页面顶部
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Jetsung Chan
+    </div>
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"..","features":["announce.dismiss","content.code.annotate","content.code.copy","content.code.select","content.footnote.tooltips","content.tabs.link","content.tooltips","navigation.footer","navigation.indexes","navigation.instant","navigation.instant.prefetch","navigation.path","navigation.sections","navigation.top","navigation.tracking","search.highlight"],"redirect":null,"search":"../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"已复制","clipboard.copy":"复制","clipboard.error":"Could not copy to clipboard","search.result.more.one":"在该页上还有 1 个符合条件的结果","search.result.more.other":"在该页上还有 # 个符合条件的结果","search.result.none":"没有找到符合条件的结果","search.result.one":"找到 1 个符合条件的结果","search.result.other":"# 个符合条件的结果","search.result.placeholder":"键入以开始搜索","search.result.term.missing":"缺少","select.version":"选择当前版本"},"version":null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.40ef154a.min.js"></script>
+      
+      
+    
+  </body>
+</html>

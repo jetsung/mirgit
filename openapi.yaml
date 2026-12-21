@@ -1,0 +1,1291 @@
+openapi: 3.0.3
+info:
+  title: MirGit API
+  version: 0.1.0
+  description: |
+    MirGit 自托管多平台 Git 仓库纯 API 管理器 REST API。
+
+    所有接口挂于 `/api` 根下（无 `/v1` 前缀）。除认证引导接口（`auth/status`、
+    `auth/setup`、`auth/login`、`auth/logout`）、`official-urls/{platform_type}`
+    与 `version` 外，均需会话 Cookie 鉴权（未登录返回 401）。
+
+    统一错误响应体（HTTP 400 / 401 / 409 等）：
+
+    ```json
+    {"ok": false, "message": "平台名称「Main」已存在"}
+    ```
+
+    HTTP 400 表示业务校验失败（`message` 为中文原因，平台错误会透传平台原始
+    响应体原因并脱敏令牌）；401 未登录或会话过期；409 为认证状态冲突（口令已
+    设置 / 尚未设置）。
+
+    仓库刷新、元数据更新、仓库删除、推送镜像与目标仓库等写操作是异步任务：
+    接口立即返回 `{"ok": true}`，执行结果与错误经 SSE 事件流
+    （`GET /api/events`，`event: <name>` + JSON 数据）推送。
+
+    本文档为静态手写描述，接口以源码为准；OpenAPI 供工具链（Swagger UI、
+    Postman、代码生成器等）消费。
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: http://127.0.0.1:18686/api
+    description: 默认本地监听
+security:
+  - cookieAuth: []
+
+tags:
+  - name: auth
+    description: 认证（口令设置、登录、登出、状态）
+  - name: system
+    description: 系统信息与平台地址预设
+  - name: config
+    description: 配置快照与全局设置
+  - name: platforms
+    description: 平台条目管理
+  - name: repos
+    description: 仓库列表、详情与元数据（异步任务 + SSE）
+  - name: mirrors
+    description: 推送镜像管理（异步任务 + SSE）
+  - name: targets
+    description: 目标仓库检测与创建（异步任务 + SSE）
+  - name: events
+    description: SSE 事件流
+
+paths:
+  # ============================================================
+  # 认证 /auth
+  # ============================================================
+  /auth/status:
+    get:
+      tags: [auth]
+      security: []
+      summary: 认证状态
+      description: 返回是否已设置管理员口令、当前会话是否已登录。免认证。
+      operationId: getAuthStatus
+      responses:
+        '200':
+          description: 认证状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthStatus'
+              example:
+                password_set: true
+                authenticated: false
+
+  /auth/setup:
+    post:
+      tags: [auth]
+      security: []
+      summary: 首次设置管理员口令
+      description: 仅在管理员口令未初始化时可用；口令至少 6 位，trim 后不能为空。
+      operationId: setupAdmin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetupPasswordRequest'
+            example:
+              password: change-me
+      responses:
+        '200':
+          description: 口令已设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: 管理员口令已设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/login:
+    post:
+      tags: [auth]
+      security: []
+      summary: 管理员口令登录
+      description: 校验口令并建立会话（会话 Cookie 24 小时不活动过期；服务重启后失效）。
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              password: change-me
+      responses:
+        '200':
+          description: 登录成功，会话 Cookie 已设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          description: 口令错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                ok: false
+                message: 口令错误
+        '409':
+          description: 尚未设置管理员口令
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      security: []
+      summary: 退出登录
+      description: 清除会话（无需登录，恒返回成功）。
+      operationId: logout
+      responses:
+        '200':
+          description: 已清除会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+
+  # ============================================================
+  # 系统 /system
+  # ============================================================
+  /official-urls/{platform_type}:
+    get:
+      tags: [system]
+      security: []
+      summary: 平台地址预设
+      description: |
+        返回添加平台表单的地址预设。`fixed=true`（GitHub / AtomGit / Codeup）
+        时访问地址与 API 基址固定只读；`fixed=false` 为可编辑默认值。
+      operationId: getOfficialUrls
+      parameters:
+        - name: platform_type
+          in: path
+          required: true
+          description: 平台类型
+          schema:
+            $ref: '#/components/schemas/PlatformType'
+      responses:
+        '200':
+          description: 平台地址预设
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OfficialUrls'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /version:
+    get:
+      tags: [system]
+      security: []
+      summary: 服务版本号
+      operationId: getVersion
+      responses:
+        '200':
+          description: 版本信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionInfo'
+              example:
+                version: 0.1.0
+
+  # ============================================================
+  # 配置与设置 /config /settings
+  # ============================================================
+  /config:
+    get:
+      tags: [config]
+      summary: 配置快照
+      description: 平台条目列表（令牌脱敏为 `masked_token`，不返回明文）。
+      operationId: getConfig
+      responses:
+        '200':
+          description: 配置快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /settings:
+    get:
+      tags: [config]
+      summary: 全局设置
+      operationId: getSettings
+      responses:
+        '200':
+          description: 当前全局设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [config]
+      summary: 保存全局设置
+      description: 保存后立即对所有平台客户端生效并持久化到 SQLite。
+      operationId: updateSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Settings'
+      responses:
+        '200':
+          description: 已保存的全局设置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ============================================================
+  # 平台条目 /platforms
+  # ============================================================
+  /platforms:
+    post:
+      tags: [platforms]
+      summary: 保存平台（新增或编辑）
+      description: |
+        请求体直接为 `PlatformDraft`。`id` 为空表示新增（`name`、`base_url`、
+        `token` 必填）；`id` 非空表示编辑（令牌留空沿用原值；**平台类型、访问
+        地址与 API 基址不可变更**，后端保留既有值）。名称全局唯一。
+      operationId: savePlatform
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlatformDraft'
+            example:
+              name: 主 Gitea
+              platform_type: gitea
+              base_url: https://gitea.com/api/v1
+              web_url: https://gitea.com
+              username: alice
+              token: ghp_xxx
+      responses:
+        '200':
+          description: 已保存的平台（脱敏视图）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /platforms/reorder:
+    post:
+      tags: [platforms]
+      summary: 平台列表排序
+      description: 请求体为平台 id 数组；集合必须与现有平台完全一致（不多、不少、不重复）。
+      operationId: reorderPlatforms
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: string
+            example: [11111111-1111-1111-1111-111111111111]
+      responses:
+        '200':
+          description: 排序已保存
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /platforms/{platform_id}:
+    delete:
+      tags: [platforms]
+      summary: 删除平台
+      description: 删除平台条目并清理其仓库缓存。
+      operationId: deletePlatform
+      parameters:
+        - name: platform_id
+          in: path
+          required: true
+          description: 平台条目 id
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ============================================================
+  # 选中平台与仓库 /select-platform /repos ...
+  # ============================================================
+  /select-platform:
+    post:
+      tags: [repos]
+      summary: 选中源平台
+      operationId: selectPlatform
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlatformIdPayload'
+      responses:
+        '200':
+          description: 已选中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /selected-platform:
+    get:
+      tags: [repos]
+      summary: 当前选中的源平台
+      description: 返回平台条目 id；尚未选择时为 `null`。
+      operationId: getSelectedPlatform
+      responses:
+        '200':
+          description: 平台 id 或 null
+          content:
+            application/json:
+              schema:
+                type: string
+                nullable: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /repos:
+    get:
+      tags: [repos]
+      summary: 当前平台的仓库缓存
+      description: 返回当前选中平台的仓库摘要列表（镜像 URL 的凭据段已剥除）。
+      operationId: getRepos
+      responses:
+        '200':
+          description: 仓库列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RepoSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /refresh-repos:
+    post:
+      tags: [repos]
+      summary: 刷新仓库列表（异步）
+      description: 派发后台刷新任务；结果经 SSE `repos-loaded` 推送（失败经 `operation-result`）。
+      operationId: refreshRepos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlatformIdPayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /fetch-repo-details:
+    post:
+      tags: [repos]
+      summary: 拉取仓库详情（异步）
+      description: 结果经 SSE `repo-details-loaded` 推送。
+      operationId: fetchRepoDetails
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerNamePayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /update-repo:
+    post:
+      tags: [repos]
+      summary: 更新仓库元数据（异步）
+      description: |
+        更新描述、主页与可见性并推送上游平台；完成后经 SSE `repo-updated`
+        推送最新详情（失败经 `operation-result`）。`description` / `website`
+        为 `null` 表示清空。
+      operationId: updateRepo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRepoPayload'
+            example:
+              owner: alice
+              name: demo
+              update:
+                description: 示例仓库
+                website: https://example.com
+                private: false
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /delete-repo:
+    post:
+      tags: [repos]
+      summary: 删除远端仓库（异步，不可逆）
+      description: |
+        派发远端仓库删除任务；进行中再次触发返回 400「仓库删除进行中」。
+        完成后经 SSE `repo-deleted` 推送（失败经 `operation-result`）。
+      operationId: deleteRepo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerNamePayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /repo-deleting:
+    get:
+      tags: [repos]
+      summary: 仓库删除互斥状态
+      operationId: getRepoDeleting
+      responses:
+        '200':
+          description: 是否正在执行仓库删除
+          content:
+            application/json:
+              schema:
+                type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ============================================================
+  # 推送镜像 /mirrors ...
+  # ============================================================
+  /list-mirrors:
+    post:
+      tags: [mirrors]
+      summary: 刷新推送镜像列表（异步）
+      description: 结果经 SSE `mirrors-loaded`（source 为 list）推送。
+      operationId: listMirrors
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerRepoPayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /add-mirror:
+    post:
+      tags: [mirrors]
+      summary: 添加推送镜像（异步）
+      description: |
+        在源仓库创建指向目标路径的推送镜像；完成后推送 `operation-result`
+        与收尾 `mirrors-loaded`（`source: "action"`）。目标平台未填写用户名、
+        AtomGit 缺网页令牌、单仓镜像已达 5 条等情形在派发前拦截并提示。
+      operationId: addMirror
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddMirrorPayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /remove-mirror:
+    post:
+      tags: [mirrors]
+      summary: 移除推送镜像（异步）
+      description: 完成后推送 `operation-result` 与收尾 `mirrors-loaded`（source 为 action）。
+      operationId: removeMirror
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RemoveMirrorPayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /mirror-applying:
+    get:
+      tags: [mirrors]
+      summary: 镜像执行中状态
+      operationId: getMirrorApplying
+      responses:
+        '200':
+          description: 是否有镜像操作进行中
+          content:
+            application/json:
+              schema:
+                type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ============================================================
+  # 目标仓库 /targets ...
+  # ============================================================
+  /check-target-repo:
+    post:
+      tags: [targets]
+      summary: 检测目标仓库是否存在（异步）
+      description: 结果经 SSE `target-repo-checked` 推送（携带源仓库描述供后续建仓）。
+      operationId: checkTargetRepo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckTargetPayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /create-target-repo:
+    post:
+      tags: [targets]
+      summary: 在目标平台创建仓库（异步）
+      description: 建仓载荷携带源仓库描述；结果经 SSE `operation-result` 推送，不自动设置镜像。
+      operationId: createTargetRepo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTargetPayload'
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ============================================================
+  # 浏览器直达（服务端零子进程）
+  # ============================================================
+  /open-in-browser:
+    post:
+      tags: [system]
+      summary: 校验并回传目标 URL
+      description: 服务端不执行任何外部命令；前端拿到 `url` 后自行 `window.open`。
+      operationId: openInBrowser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenInBrowserPayload'
+      responses:
+        '200':
+          description: 目标 URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenInBrowserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ============================================================
+  # SSE 事件流 /events
+  # ============================================================
+  /events:
+    get:
+      tags: [events]
+      summary: SSE 事件流
+      description: |
+        服务端推送 `text/event-stream`；每条消息格式为 `event: <name>` +
+        `data: <JSON>`。事件名与载荷：
+
+        - `progress` → ProgressEvent（限流退避等待提示）
+        - `repos-loaded` → ReposLoadedEvent
+        - `repo-details-loaded` → RepoDetailsLoadedEvent
+        - `repo-updated` → RepoUpdatedEvent
+        - `repo-deleted` → RepoDeletedEvent
+        - `mirrors-loaded` → MirrorsLoadedEvent
+        - `target-repo-checked` → TargetRepoCheckedEvent
+        - `operation-result` → OperationResultEvent
+
+        事件载荷禁止携带明文令牌（仓库与镜像 URL 的凭据段已剥除）。SSE 无重放：
+        客户端断开期间的事件不补发，重连后以 `GET /repos` 等接口读取内存缓存为准。
+      operationId: streamEvents
+      responses:
+        '200':
+          description: SSE 事件流
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: '`event: <name>` + `data: <JSON>` 事件流'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: id
+      description: 会话 Cookie（tower-sessions 颁发，24 小时不活动过期）。除 auth/*、official-urls、version 外所有接口均需携带。
+
+  responses:
+    BadRequest:
+      description: 业务校验失败 / 请求体解析失败（`message` 为中文原因）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            message: 平台名称「Main」已存在
+    Unauthorized:
+      description: 未登录或会话已过期
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            ok: false
+            message: 未登录或会话已过期
+    InternalError:
+      description: 服务端内部错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    OkResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+      required: [ok]
+
+    ErrorResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum: [false]
+        message:
+          type: string
+          description: 错误原因（中文；平台错误透传平台原文并脱敏令牌）
+      required: [ok, message]
+
+    AuthStatus:
+      type: object
+      properties:
+        password_set:
+          type: boolean
+          description: 是否已设置管理员口令（false = 首次使用，需先设置口令）
+        authenticated:
+          type: boolean
+          description: 当前请求是否已登录
+      required: [password_set, authenticated]
+
+    SetupPasswordRequest:
+      type: object
+      properties:
+        password:
+          type: string
+          minLength: 6
+          description: 管理员口令（至少 6 位，trim 后不能为空）
+      required: [password]
+
+    LoginRequest:
+      type: object
+      properties:
+        password:
+          type: string
+      required: [password]
+
+    PlatformType:
+      type: string
+      enum: [gitea, forgejo, gitlab, github, atomgit, cnb, codeup]
+
+    OrgMapRule:
+      type: object
+      description: 组织名映射规则：源平台组织名在目标平台上的对应名称
+      properties:
+        from:
+          type: string
+          description: 源平台上的组织名（源归属首段）
+        to:
+          type: string
+          description: 该目标平台上的实际组织名
+      required: [from, to]
+
+    PlatformDraft:
+      type: object
+      description: |
+        平台保存草稿。编辑时 `id` 非空，且 `platform_type` / `base_url` / `web_url`
+        被后端忽略（保留既有值）；`token` / `web_token` 留空沿用原值。
+      properties:
+        id:
+          type: string
+          nullable: true
+          description: 编辑时传平台 id；新增省略或 null
+        name:
+          type: string
+          description: 显示名称（全局唯一）
+        platform_type:
+          $ref: '#/components/schemas/PlatformType'
+        base_url:
+          type: string
+          description: API 基址（新增时必填）
+        web_url:
+          type: string
+          description: 平台访问地址（站点首页）
+        username:
+          type: string
+          description: 认证用户名
+        team_prefix:
+          type: string
+          description: 团队前缀（Codeup 专用，其他平台保存时清空）
+        token:
+          type: string
+          description: API 访问令牌（新增必填；编辑留空沿用原值）
+        web_token:
+          type: string
+          description: 网页令牌（AtomGit 推送镜像写操作用）
+        org_map:
+          type: array
+          description: 组织名映射规则（整体覆盖保存）
+          items:
+            $ref: '#/components/schemas/OrgMapRule'
+      required: [name, platform_type, base_url]
+
+    PlatformView:
+      type: object
+      description: 平台条目视图（令牌脱敏，不含明文）
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        username:
+          type: string
+        base_url:
+          type: string
+        web_url:
+          type: string
+        team_prefix:
+          type: string
+        org_map:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrgMapRule'
+        masked_token:
+          type: string
+          description: 脱敏令牌（仅末 4 位可见，如 `****1234`）
+        has_web_token:
+          type: boolean
+          description: 是否已填写网页令牌
+        platform_type:
+          $ref: '#/components/schemas/PlatformType'
+      required:
+        - id
+        - name
+        - username
+        - base_url
+        - web_url
+        - team_prefix
+        - org_map
+        - masked_token
+        - has_web_token
+        - platform_type
+
+    ConfigView:
+      type: object
+      properties:
+        platforms:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformView'
+      required: [platforms]
+
+    OfficialUrls:
+      type: object
+      properties:
+        api:
+          type: string
+          description: API 基址
+        web:
+          type: string
+          description: 访问地址
+        fixed:
+          type: boolean
+          description: true = 固定只读；false = 默认可改
+      required: [api, web, fixed]
+
+    Settings:
+      type: object
+      properties:
+        request_timeout_secs:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 600
+          default: 30
+          description: 单次平台 HTTP 请求的总超时（秒）
+      required: [request_timeout_secs]
+
+    VersionInfo:
+      type: object
+      properties:
+        version:
+          type: string
+      required: [version]
+
+    PlatformIdPayload:
+      type: object
+      properties:
+        platform_id:
+          type: string
+      required: [platform_id]
+
+    OwnerNamePayload:
+      type: object
+      properties:
+        owner:
+          type: string
+          description: 仓库归属（用户/组织，可含多段）
+        name:
+          type: string
+          description: 仓库名
+      required: [owner, name]
+
+    RepoMetadataUpdate:
+      type: object
+      properties:
+        description:
+          type: string
+          nullable: true
+          description: 描述（null 表示清空）
+        website:
+          type: string
+          nullable: true
+          description: 主页 URL（null 表示清空；GitLab 不支持更新主页）
+        private:
+          type: boolean
+          description: 是否私有
+      required: [private]
+
+    UpdateRepoPayload:
+      type: object
+      properties:
+        owner:
+          type: string
+        name:
+          type: string
+        update:
+          $ref: '#/components/schemas/RepoMetadataUpdate'
+      required: [owner, name, update]
+
+    OwnerRepoPayload:
+      type: object
+      properties:
+        owner:
+          type: string
+        repo_path:
+          type: string
+      required: [owner, repo_path]
+
+    AddMirrorPayload:
+      type: object
+      properties:
+        target_platform_id:
+          type: string
+          description: 目标平台条目 id
+        path:
+          type: string
+          description: 目标仓库路径（`owner/repo`，Codeup 可三段）
+        source_owner:
+          type: string
+          description: 源仓库归属
+        source_repo:
+          type: string
+          description: 源仓库路径段（`path` 优先，缺失回退 `name`）
+      required: [target_platform_id, path, source_owner, source_repo]
+
+    RemoveMirrorPayload:
+      type: object
+      properties:
+        mirror_ref:
+          type: string
+          description: 镜像标识（AtomGit/GitLab 为数字 id 字符串；Gitea/Forgejo 为 remote_name）
+        source_owner:
+          type: string
+        source_repo:
+          type: string
+      required: [mirror_ref, source_owner, source_repo]
+
+    CheckTargetPayload:
+      type: object
+      properties:
+        target_platform_id:
+          type: string
+        path:
+          type: string
+          description: 目标仓库路径
+        description:
+          type: string
+          description: 源仓库描述（后续建仓载荷使用）
+      required: [target_platform_id, path, description]
+
+    CreateTargetPayload:
+      type: object
+      properties:
+        target_platform_id:
+          type: string
+        path:
+          type: string
+        private:
+          type: boolean
+        description:
+          type: string
+          description: 源仓库描述（随建仓载荷写入）
+      required: [target_platform_id, path, private, description]
+
+    OpenInBrowserPayload:
+      type: object
+      properties:
+        url:
+          type: string
+      required: [url]
+
+    OpenInBrowserResponse:
+      type: object
+      properties:
+        url:
+          type: string
+      required: [url]
+
+    PushMirrorInfo:
+      type: object
+      description: 推送镜像（各平台响应统一映射）
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 镜像记录 id（AtomGit/GitLab 为数字 id；Gitea/Forgejo 为 0）
+        url:
+          type: string
+          description: 镜像地址（返回前端前已剥除凭据段）
+        force:
+          type: boolean
+        is_private:
+          type: boolean
+        number_of_failures:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          nullable: true
+        last_update_at:
+          type: string
+          nullable: true
+        remote_name:
+          type: string
+          nullable: true
+          description: Gitea/Forgejo 删除时使用的 remote_name
+      required:
+        - id
+        - url
+        - force
+        - is_private
+        - number_of_failures
+        - created_at
+        - last_update_at
+        - remote_name
+
+    RepoSummary:
+      type: object
+      description: 仓库列表行（摘要）
+      properties:
+        owner:
+          type: string
+        name:
+          type: string
+          description: 展示名
+        path:
+          type: string
+          description: 仓库 URL 路径段（AtomGit 与 name 可不同；其他平台为空串，消费侧回退 name）
+        full_name:
+          type: string
+          description: '`owner/name` 全名'
+        description:
+          type: string
+          nullable: true
+        website:
+          type: string
+          nullable: true
+        private:
+          type: boolean
+        web_url:
+          type: string
+          nullable: true
+          description: 仓库网页地址
+        push_mirrors:
+          type: array
+          description: 推送镜像快照（仅支持镜像载体的平台；空数组时不序列化）
+          items:
+            $ref: '#/components/schemas/PushMirrorInfo'
+        updated_at:
+          type: string
+          nullable: true
+          description: 最后更新时间（ISO 8601 字符串）
+      required:
+        - owner
+        - name
+        - path
+        - full_name
+        - description
+        - website
+        - private
+        - web_url
+        - updated_at
+
+    RepoDetails:
+      type: object
+      description: 仓库详细信息
+      properties:
+        owner:
+          type: string
+        name:
+          type: string
+        full_name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        website:
+          type: string
+          nullable: true
+        private:
+          type: boolean
+        default_branch:
+          type: string
+          nullable: true
+        html_url:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+      required:
+        - owner
+        - name
+        - full_name
+        - description
+        - website
+        - private
+        - default_branch
+        - html_url
+        - updated_at
+
+    ProgressEvent:
+      type: object
+      description: '`progress` 事件：限流等待 / 执行中提示'
+      properties:
+        message:
+          type: string
+      required: [message]
+
+    ReposLoadedEvent:
+      type: object
+      description: '`repos-loaded` 事件：仓库列表加载完成'
+      properties:
+        platform_id:
+          type: string
+        repos:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepoSummary'
+      required: [platform_id, repos]
+
+    RepoDetailsLoadedEvent:
+      type: object
+      description: '`repo-details-loaded` 事件：单仓库详情加载完成'
+      properties:
+        platform_id:
+          type: string
+        details:
+          $ref: '#/components/schemas/RepoDetails'
+      required: [platform_id, details]
+
+    RepoUpdatedEvent:
+      type: object
+      description: '`repo-updated` 事件：元数据更新完成'
+      properties:
+        platform_id:
+          type: string
+        details:
+          $ref: '#/components/schemas/RepoDetails'
+      required: [platform_id, details]
+
+    RepoDeletedEvent:
+      type: object
+      description: '`repo-deleted` 事件：远端仓库已删除'
+      properties:
+        platform_id:
+          type: string
+        owner:
+          type: string
+        name:
+          type: string
+      required: [platform_id, owner, name]
+
+    MirrorsLoadedEvent:
+      type: object
+      description: '`mirrors-loaded` 事件：推送镜像列表刷新'
+      properties:
+        platform_id:
+          type: string
+        owner:
+          type: string
+        repo_path:
+          type: string
+        mirrors:
+          type: array
+          items:
+            $ref: '#/components/schemas/PushMirrorInfo'
+        source:
+          type: string
+          enum: [list, action]
+          description: 主动刷新（list）或增删操作后的收尾刷新（action）
+      required: [platform_id, owner, repo_path, mirrors, source]
+
+    TargetRepoCheckedEvent:
+      type: object
+      description: '`target-repo-checked` 事件：目标仓库存在性检测结果'
+      properties:
+        target_platform_id:
+          type: string
+        path:
+          type: string
+        exists:
+          type: boolean
+        description:
+          type: string
+          description: 源仓库描述（供创建确认窗）
+      required: [target_platform_id, path, exists, description]
+
+    OperationResultEvent:
+      type: object
+      description: '`operation-result` 事件：通用操作结果 / 错误提示'
+      properties:
+        ok:
+          type: boolean
+        message:
+          type: string
+      required: [ok, message]
