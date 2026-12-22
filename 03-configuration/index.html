@@ -416,7 +416,7 @@
   <a href="#_4" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        运行期设置（全局设置弹窗）
+        重置管理员口令
       </span>
     </span>
   </a>
@@ -425,6 +425,17 @@
       
         <li class="md-nav__item">
   <a href="#_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        运行期设置（全局设置弹窗）
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         数据库
@@ -612,7 +623,7 @@
   <a href="#_4" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        运行期设置（全局设置弹窗）
+        重置管理员口令
       </span>
     </span>
   </a>
@@ -621,6 +632,17 @@
       
         <li class="md-nav__item">
   <a href="#_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        运行期设置（全局设置弹窗）
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         数据库
@@ -689,7 +711,7 @@
 <td><code>admin_password</code></td>
 <td><code>MIRGIT_ADMIN_PASSWORD</code></td>
 <td>无</td>
-<td>预置管理员口令，仅首次创建口令时生效</td>
+<td>预置管理员口令，仅首次创建口令时生效；忘记口令用 <code>mirgit reset-password</code> 重置</td>
 </tr>
 <tr>
 <td>—</td>
@@ -748,7 +770,12 @@
 </div>
 </div>
 </div>
-<h2 id="_4">运行期设置（全局设置弹窗）<a class="headerlink" href="#_4" title="Permanent link">&para;</a></h2>
+<h2 id="_4">重置管理员口令<a class="headerlink" href="#_4" title="Permanent link">&para;</a></h2>
+<p>忘记管理员口令时，停止服务后执行 <code>mirgit reset-password</code>（容器部署：
+<code>docker exec -it mirgit mirgit reset-password</code>），按提示输入新口令（≥6 个字符）。
+该命令读取同一份配置（<code>MIRGIT_CONFIG</code> / <code>MIRGIT_DATA_DIR</code>），直接覆盖数据库中的
+口令哈希，不校验旧口令；完成后重启服务即可用新口令登录，平台条目与令牌不受影响。</p>
+<h2 id="_5">运行期设置（全局设置弹窗）<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
@@ -769,7 +796,7 @@
 </table>
 <p>全局设置保存在 SQLite <code>settings</code> 表（键 <code>request_timeout_secs</code>），重启保留；
 界面「设置」→「全局设置」保存后立即对之后构建的所有平台客户端生效。</p>
-<h2 id="_5">数据库<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
+<h2 id="_6">数据库<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h2>
 <p><code>&lt;data_dir&gt;/mirgit.db</code>（SQLite，启动时由 <code>sqlx::migrate!</code> 执行 <code>migrations/</code>）：</p>
 <table>
 <thead>

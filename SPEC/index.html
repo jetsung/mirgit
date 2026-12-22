@@ -1336,6 +1336,9 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   「访问 / 前往设置页」类跳转都必须经它，<strong>不得改用富文本超链接等由界面框架自行唤起浏览器的通道</strong>
   （约束的抓手是前端跳转函数，不是文案）。</li>
 <li>配置文件落盘使用私有权限（0600）。</li>
+<li><strong>忘记口令的运维通道</strong>：<code>reset-password</code> 子命令连接配置指向的数据库，交互式输入新口令
+  （符合口令策略）后覆盖口令哈希，<strong>不校验旧口令</strong>；执行前应停止服务以避免写冲突，
+  完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。</li>
 </ul>
 <h2 id="9">9. 错误处理<a class="headerlink" href="#9" title="Permanent link">&para;</a></h2>
 <ul>

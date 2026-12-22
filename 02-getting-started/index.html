@@ -797,16 +797,31 @@
 非 root 运行时（自带 ca-certificates，出站 HTTPS 直连）。</p>
 <p>启动后访问 <code>http://127.0.0.1:18686</code>，首次会跳转到 <code>/setup</code> 设置管理员口令。</p>
 <h2 id="_4">命令行用法<a class="headerlink" href="#_4" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>mirgit<span class="w">          </span><span class="c1"># 不带子命令：加载配置并启动 Web 服务</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>mirgit<span class="w"> </span>init<span class="w">     </span><span class="c1"># 生成示例配置文件 config.toml（遵循 MIRGIT_CONFIG，已存在时不覆盖）</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>mirgit<span class="w"> </span>version<span class="w">  </span><span class="c1"># 打印版本号（单行）</span>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>mirgit<span class="w"> </span><span class="nb">help</span><span class="w">     </span><span class="c1"># 打印帮助（-h / --help 等价）</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>mirgit<span class="w">                 </span><span class="c1"># 不带子命令：加载配置并启动 Web 服务</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>mirgit<span class="w"> </span>init<span class="w">            </span><span class="c1"># 生成示例配置文件 config.toml</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>mirgit<span class="w"> </span>reset-password<span class="w">  </span><span class="c1"># 强制重置管理员口令</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>mirgit<span class="w"> </span>version<span class="w">         </span><span class="c1"># 打印版本号</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>mirgit<span class="w"> </span><span class="nb">help</span><span class="w">            </span><span class="c1"># 打印帮助</span>
 </span></code></pre></div>
 <ul>
 <li><code>init</code> 的目标路径与启动时读取的配置路径同源：默认当前目录的 <code>config.toml</code>，
   设置 <code>MIRGIT_CONFIG</code> 时指向该路径（父目录不存在会自动创建）。文件已存在时
   不覆盖，以退出码 <code>2</code> 结束。</li>
-<li>未知子命令退出码 <code>2</code> 并打印帮助到标准错误，不启动服务。</li>
+<li>
+<p><code>reset-password</code> 是忘记口令时的运维通道：连接配置（<code>MIRGIT_DATA_DIR</code> /
+  <code>MIRGIT_CONFIG</code>）指向的数据库，交互式输入新口令后直接覆盖口令哈希，
+  <strong>不校验旧口令</strong>。已设置口令时给出“将强制覆盖”提示，未设置时直接走设置流程。
+  该命令独立于 Web 服务运行，执行前应先停止服务以避免写冲突；完成后重启服务
+  即可用新口令登录。此操作不影响平台条目与已保存的令牌。
+  容器部署时可执行：</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>mirgit<span class="w"> </span>mirgit<span class="w"> </span>reset-password
+</span></code></pre></div>
+</li>
+<li>
+<p>成功时退出码 <code>0</code>；<code>init</code> 目标已存在、<code>reset-password</code> 口令不合规（少于 6 位 /
+  空口令 / 未读到输入）、未知子命令退出码 <code>2</code>（未知子命令还会把帮助打印到标准
+  错误），且不会启动服务。</p>
+</li>
 </ul>
 <h2 id="_5">首次启动引导<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
 <ol>
@@ -814,8 +829,9 @@
 <li>打开首页按登录态重定向：尚未设置口令进入 <code>/setup</code>，否则进入 <code>/login</code>。
    也可在首次启动前用环境变量 <code>MIRGIT_ADMIN_PASSWORD</code> 或 <code>config.toml</code> 的
    <code>admin_password</code> 预置口令（仅首次生效）。</li>
-<li>管理员口令至少 6 位，经 argon2id 哈希后存入 SQLite；会话有效期为 24 小时
-   不活动过期，服务重启后需重新登录。</li>
+<li>管理员口令至少 6 个字符，经 argon2id 哈希后存入 SQLite；会话有效期为 24 小时
+   不活动过期，服务重启后需重新登录。忘记口令时使用 <code>mirgit reset-password</code>
+   子命令重置（见上文「命令行用法」）。</li>
 </ol>
 <h2 id="_6">添加第一个平台<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h2>
 <ol>
