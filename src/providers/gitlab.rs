@@ -1,4 +1,4 @@
-//! GitLab v4 API 的 `GitProvider` 实现（依据 `openapi/gitlab.json`）。
+//! GitLab v4 API 的 `GitProvider` 实现（端点索引见 `docs/API.md`）。
 //!
 //! - 鉴权：`PRIVATE-TOKEN: <token>`
 //! - 列表：`GET /api/v4/projects?membership=true&min_access_level=40`（服务端过滤 Maintainer+，
@@ -164,19 +164,13 @@ impl fmt::Debug for GitLabProvider {
 
 impl GitLabProvider {
     /// 创建 provider；`base_url` 可为 `https://gitlab.com` 或自建站点（含/不含 `/api/v4`）。
-    pub fn new(base_url: &str, token: &str, username: &str, proxy_url: Option<&str>) -> Self {
-        Self::with_page_limit(base_url, token, username, proxy_url, DEFAULT_PAGE_LIMIT)
+    pub fn new(base_url: &str, token: &str, username: &str) -> Self {
+        Self::with_page_limit(base_url, token, username, DEFAULT_PAGE_LIMIT)
     }
 
     /// 同 [`GitLabProvider::new`]，但允许自定义分页大小（测试用）。
-    pub fn with_page_limit(
-        base_url: &str,
-        token: &str,
-        username: &str,
-        proxy_url: Option<&str>,
-        page_limit: u32,
-    ) -> Self {
-        let client = super::build_client(proxy_url);
+    pub fn with_page_limit(base_url: &str, token: &str, username: &str, page_limit: u32) -> Self {
+        let client = super::build_client();
         Self {
             client,
             api_root: normalize_api_root(base_url),
@@ -537,8 +531,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider =
-            GitLabProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", None, 1);
+        let provider = GitLabProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", 1);
         let repos = provider.fetch_repos().await.expect("分页拉取应成功");
 
         assert_eq!(repos.len(), 2);
@@ -571,7 +564,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .create_repo("jetsung", "demo", true, "源仓库描述")
             .await
@@ -609,7 +602,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .create_repo("grp/sub", "demo", false, "源仓库描述")
             .await
@@ -637,7 +630,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let mirrors = provider
             .list_push_mirrors("grp/sub", "demo")
             .await
@@ -680,7 +673,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .add_push_mirror(
                 "alice",
@@ -708,7 +701,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .delete_push_mirror("alice", "demo", "1014864")
             .await
@@ -733,7 +726,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .update_repo_metadata(
                 "grp/sub",
@@ -768,7 +761,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         assert!(
             provider
                 .repo_exists("grp/sub", "present")
@@ -797,7 +790,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .delete_repo("grp/sub", "demo")
             .await
@@ -817,7 +810,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let text = provider
             .delete_repo("alice", "demo")
             .await
@@ -839,12 +832,14 @@ mod tests {
             .mock("POST", "/api/v4/projects")
             .with_status(403)
             .with_header("content-type", "application/json")
-            .with_body(r#"{"message":"403 Forbidden - Your account has reached its project limit"}"#)
+            .with_body(
+                r#"{"message":"403 Forbidden - Your account has reached its project limit"}"#,
+            )
             .expect(1)
             .create_async()
             .await;
 
-        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let text = provider
             .create_repo("jetsung", "demo", false, "描述")
             .await
@@ -852,10 +847,7 @@ mod tests {
             .to_string();
         assert!(text.contains("jetsung/demo"), "{text}");
         assert!(text.contains("HTTP 403"), "{text}");
-        assert!(
-            text.contains("project limit"),
-            "应透传平台原文原因：{text}"
-        );
+        assert!(text.contains("project limit"), "应透传平台原文原因：{text}");
         assert!(text.contains("api"), "应提示令牌 scope：{text}");
         assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
         create.assert_async().await;
@@ -885,7 +877,7 @@ mod tests {
 
     #[test]
     fn debug_never_contains_raw_token() {
-        let provider = GitLabProvider::new("https://gitlab.com", "abcdefgh1234", "jetsung", None);
+        let provider = GitLabProvider::new("https://gitlab.com", "abcdefgh1234", "jetsung");
         assert!(!format!("{provider:?}").contains("abcdefgh1234"));
         assert!(format!("{provider:?}").contains("****1234"));
     }

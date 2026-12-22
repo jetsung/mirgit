@@ -1,4 +1,4 @@
-//! Tauri 事件载荷：后端异步任务 → 前端的推送消息。
+//! SSE 事件载荷：后端异步任务 → 前端的推送消息。
 //!
 //! 命名对应前端 `listen` 的事件名；载荷只携带平台 id 与仓库路径等业务数据，
 //! **禁止携带明文令牌**（约束见单测）。
@@ -145,7 +145,10 @@ mod tests {
 
     /// 断言序列化文本不含两个令牌明文。
     fn assert_no_secret(json: &str) {
-        assert!(!json.contains("SUPER-SECRET-TOKEN-9f2e"), "载荷泄漏 API 令牌");
+        assert!(
+            !json.contains("SUPER-SECRET-TOKEN-9f2e"),
+            "载荷泄漏 API 令牌"
+        );
         assert!(!json.contains("WEB-SECRET-TOKEN-ab12"), "载荷泄漏网页令牌");
     }
 

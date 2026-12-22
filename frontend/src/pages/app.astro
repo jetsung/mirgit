@@ -1,0 +1,97 @@
+---
+// 主界面：静态骨架 + 原生 TS 脚本（src/lib/app.ts 驱动全部交互与弹窗）。
+import "../styles/global.css";
+import "../styles/app.css";
+import "../components/modal.css";
+import "../components/toast.css";
+import "../components/popover-menu.css";
+import "../components/top-bar.css";
+import "../components/platform-sidebar.css";
+import "../components/repo-table.css";
+import "../components/repo-tooltip-card.css";
+import "../components/confirm.css";
+import "../components/platform-dialog.css";
+import "../components/global-settings-dialog.css";
+import "../components/create-target-confirm.css";
+import "../components/repo-edit-dialog.css";
+import "../components/mirror-tab.css";
+import "../components/batch-mirror-dialog.css";
+---
+
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>MirGit</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="platform-sidebar" id="sidebar">
+        <div class="sidebar-scroll">
+          <ul class="platform-list" id="platform-list"></ul>
+          <div id="platform-info"></div>
+        </div>
+        <div class="sidebar-settings">
+          <button type="button" class="settings-button" id="settings-button" aria-label="设置">
+            <span class="hamburger-line"></span>
+            <span class="hamburger-line"></span>
+            <span class="hamburger-line"></span>
+          </button>
+        </div>
+        <div class="sidebar-resizer" id="sidebar-resizer"></div>
+      </aside>
+
+      <div class="app-main">
+        <header class="top-bar">
+          <span class="top-platform" id="top-platform">平台：（未选择）</span>
+          <button type="button" class="top-refresh" id="top-refresh">刷新</button>
+          <span class="top-message" id="top-message" hidden></span>
+        </header>
+
+        <div class="repo-toolbar">
+          <input
+            type="search"
+            class="repo-search"
+            id="repo-search"
+            placeholder="搜索仓库（路径 / 描述 / 公开·私有 public·private）"
+          />
+          <span class="repo-count" id="repo-count"></span>
+          <button
+            type="button"
+            class="batch-mirror-btn"
+            id="batch-mirror-btn"
+            disabled
+            title="为勾选的仓库批量设置推送镜像"
+          >
+            批量设置镜像
+          </button>
+        </div>
+
+        <div class="repo-table-wrap" id="repo-table-wrap"></div>
+        <footer class="app-footer" id="app-footer">© 2026 MirGit · <a href="https://github.com/jetsung/mirgit" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://atomgit.com/jetsung/mirgit" target="_blank" rel="noopener noreferrer">AtomGit</a> · <a href="https://mirgit.gcli.cn" target="_blank" rel="noopener noreferrer">Documents</a></footer>
+      </div>
+    </div>
+
+    <div id="hover-root"></div>
+    <div id="modal-root"></div>
+    <div id="toast-root"></div>
+
+    <script>
+      import { authStatus } from "../api";
+      import { startApp } from "../lib/app";
+
+      authStatus()
+        .then((s) => {
+          if (!s.authenticated) {
+            location.replace(s.needs_setup ? "/setup" : "/login");
+            return;
+          }
+          startApp();
+        })
+        .catch(() => location.replace("/login"));
+    </script>
+  </body>
+</html>

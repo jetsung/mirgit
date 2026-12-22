@@ -1,84 +1,132 @@
-# mirrord 构建 / 开发 / 测试命令（Tauri 2：Rust 后端 + frontend/ Web 前端）
-# 用法: just [命令] [参数]（不带参数显示命令列表）
+# MirGit 本地开发任务。
+#
+# 工具链（rust / node 等）可用 mise 管理；提交前建议先跑 `just check`。
+# 注意：cargo build 会经 rust-embed 在编译期嵌入 frontend/dist，
+# 改完前端先 `just frontend-build` 再构建后端。
 
-# 显示命令列表（默认）
+# 默认：列出全部任务
 default:
     @just --list
 
-# 实际构建目录（尊重 CARGO_TARGET_DIR，未设置时为 target/）
-target_dir := ```cargo metadata --no-deps --format-version 1 2>/dev/null | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4```
+# ---- 后端（默认监听 0.0.0.0:18686，数据目录 ./data）----
 
-# ---------- 前端（frontend/，Vite + React + TypeScript） ----------
+# 启动后端开发服务（Web 界面：http://127.0.0.1:18686）
+# 可附带参数，例如：just backend --listen 127.0.0.1:18686
+[group('backend')]
+@backend *args:
+    cargo run -- {{ args }}
 
-# 安装前端依赖（npm ci 优先，无 lockfile 时回退 npm install）
-[group('frontend')]
-fe-install:
-    @cd frontend && if [ -f package-lock.json ]; then npm ci; else npm install; fi
-
-# 前端类型检查 + vitest 测试 + 生产构建（tsc --noEmit && vitest run && vite build）
-[group('frontend')]
-fe-build:
-    @cd frontend && npm run build
-
-# 前端测试（vitest run）
-[group('frontend')]
-fe-test:
-    @cd frontend && npx vitest run
-
-# 前端开发服务器（Vite，http://localhost:5173）
-[group('frontend')]
-fe-dev:
-    @cd frontend && npm run dev
-
-# ---------- Rust 后端（src/） ----------
-
-# 快速类型检查
-[group('build')]
-check:
-    cargo check --all-targets
-
-# 编译 release 版本（先构建前端：tauri context 需要 frontend/dist）
-[group('build')]
-build: fe-build
+# 构建发布版（先构建前端产物，rust-embed 编译期需要 frontend/dist）
+[group('backend')]
+@build:
+    just frontend-build
     cargo build --release
 
-# 开发运行（Tauri dev：自动拉起 Vite dev server + WebView 窗口；CLI 为 frontend 本地 @tauri-apps/cli）
-# WEBKIT_DISABLE_DMABUF_RENDERER=1：规避 WebKitGTK DMABUF 合成器崩溃（toast 等浮层出现/消失后白屏）
-[group('build')]
-dev:
-    WEBKIT_DISABLE_DMABUF_RENDERER=1 frontend/node_modules/.bin/tauri dev
+# ---- 前端（frontend/，Astro 纯多页 + TypeScript，无 React）----
 
-# 静态检查（clippy；项目验证基线为不带 -D warnings，警告不阻断）
-[group('quality')]
-clippy:
-    cargo clippy --all-targets
+# 安装前端依赖（首次使用或 package-lock.json 变更后）
+[group('frontend')]
+@frontend-install:
+    npm --prefix frontend ci
 
-# 运行测试（后端 mockito 单测 + 前端 vitest 契约/组件测试）
-[group('quality')]
-test: test-rs test-fe
+# exec 去掉一层 shell 包装，减少信号转发丢失的环节
+# 启动前端 dev server（astro dev，/api 代理到 127.0.0.1:18686）
+# ASTRO_DEV_BACKGROUND=1 关闭 astro 7 的 agent 自动后台化：否则在 AI agent 终端下
+# astro dev 会后台化并立刻退出，导致 just dev 的 wait -n 提前触发、后端被清理。
+[group('frontend')]
+@frontend:
+    ASTRO_DEV_BACKGROUND=1 exec npm --prefix frontend run dev
 
-# 仅后端测试（cargo test）
-[group('quality')]
-test-rs:
+# 构建前端静态产物到 frontend/dist（rust-embed 编译期依赖）
+[group('frontend')]
+@frontend-build:
+    npm --prefix frontend run build
+
+# ---- 检查（提交前建议全跑一遍）----
+
+# 后端 + 前端全量检查（fmt/clippy/test + astro check/vitest）
+[group('check')]
+@check:
+    cargo fmt --all -- --check
+    cargo clippy --all-targets -- -D warnings
     cargo test
+    npm --prefix frontend run test
+    npm --prefix frontend run typecheck
 
-# 仅前端测试（vitest run）
-[group('quality')]
-test-fe: fe-test
+# 前端生产构建（astro build）
+[group('check')]
+@frontend-check:
+    npm --prefix frontend run build
 
-# 格式化代码（cargo fmt）
-[group('quality')]
-fmt:
-    cargo fmt --all
+# ---- Docker ----
 
-# ---------- 打包 ----------
+# 构建镜像（中国网络走国内源；国际/上线改用 docker/Dockerfile）
+# 可附带参数，例如：just docker-build TAG=mirgit:dev
+[group('docker')]
+@docker-build TAG='mirgit:dev':
+    docker build -f docker/CN.Dockerfile -t {{ TAG }} .
 
-# Tauri 全量打包（前端 build + release 编译 + 平台 bundle，产物在 target/release/bundle/）
-[group('package')]
-package:
-    frontend/node_modules/.bin/tauri build
+# 启动 compose（首次会按需构建 mirgit:dev；数据卷 ./data 需先 chown 65532:65532）
+[group('docker')]
+@docker-up *args:
+    docker compose -f docker/compose.yaml up -d {{ args }}
 
-# 安装打包所需 CLI（frontend 本地 @tauri-apps/cli，预编译二进制，秒装）
-[group('package')]
-tools:
-    @cd frontend && npm install -D @tauri-apps/cli
+# 停止并移除 compose 容器
+[group('docker')]
+@docker-down:
+    docker compose -f docker/compose.yaml down
+
+# ---- 文档（zensical，源 docs/，产物 site/）----
+
+# 构建文档站点到 site/（--clean 先清理旧产物）
+# 可附带参数，例如：just docs-build --strict
+[group('docs')]
+@docs-build *args:
+    zensical build --clean {{ args }}
+
+# 本地预览文档站点（热更新）
+# 可附带参数，例如：just docs-serve --dev-addr 127.0.0.1:8001
+[group('docs')]
+@docs-serve *args:
+    zensical serve {{ args }}
+
+# ---- 组合 ----
+
+# 同时启动后端与前端本地调试（Ctrl-C 一并退出；任一退出则整体结束）
+# 用 setsid 让每个子任务成为独立进程组长，退出时 kill -PID 整组击杀；
+# wait -n 在任一子任务退出后触发 cleanup 整组击杀，避免 npm/astro 被孤儿化。
+# 首次使用先 `just frontend-install`。
+[group('dev')]
+dev:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pids=()
+    cleanup() {
+        for p in "${pids[@]}"; do
+            kill -- -"$p" 2>/dev/null || true
+        done
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    setsid just backend & pids+=("$!")
+    # 等后端端口就绪（cargo 首次编译可能耗时），避免前端先起时 /api 代理拿到 502。
+    # 后端进程提前退出则不等，交给下面的 wait -n 退出。
+    for _ in $(seq 1 480); do
+        curl -sf -o /dev/null http://127.0.0.1:18686/api/version && break
+        kill -0 "${pids[0]}" 2>/dev/null || break
+        sleep 0.5
+    done
+    setsid just frontend & pids+=("$!")
+    wait -n
+
+# 匹配串用 [x] 写法避免 pkill 命中本进程自身。
+# 停止所有本地开发服务（后端 18686 与前端 astro dev 的 node/cargo 进程）
+[group('dev')]
+@stop:
+    pkill -TERM -f 'node .*[a]stro' 2>/dev/null || true
+    pkill -TERM -f 'npm --prefix [f]rontend' 2>/dev/null || true
+    pkill -TERM -f '(debug|release)/mirgi[t]' 2>/dev/null || true
+    pkill -TERM -f 'just (de[v]|fronten[d]|backen[d]|docs-[a-z]+)' 2>/dev/null || true
+    sleep 1
+    @echo "本地开发服务已停止"

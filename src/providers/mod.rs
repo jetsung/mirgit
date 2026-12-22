@@ -11,8 +11,7 @@ pub mod gitlab;
 use async_trait::async_trait;
 
 use crate::models::{
-    PlatformEntry, PlatformType, ProxyEntry, PushMirrorInfo, RepoDetails, RepoMetadataUpdate,
-    RepoSummary,
+    PlatformEntry, PlatformType, PushMirrorInfo, RepoDetails, RepoMetadataUpdate, RepoSummary,
 };
 
 /// 带状态码语义提示的错误构造（403 → 令牌权限/scope 提示）。
@@ -197,8 +196,7 @@ pub(crate) fn encode_repo_path(owner: &str, name: &str) -> String {
 
 /// 全局请求超时秒数（模块级状态，模式同 AtomGit 镜像节流的 MIRROR_WRITES）：
 /// 「全局设置」调整后，之后构建的所有 provider 客户端都使用新值。
-static REQUEST_TIMEOUT_SECS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(30);
+static REQUEST_TIMEOUT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(30);
 
 /// 启动时/设置变更时更新全局请求超时秒数。
 pub fn set_request_timeout_secs(secs: u64) {
@@ -214,10 +212,12 @@ pub(crate) struct ApiClient {
 }
 
 impl ApiClient {
-    fn request(&self, method: reqwest::Method, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
-        self.inner
-            .request(method, url)
-            .timeout(self.timeout)
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        self.inner.request(method, url).timeout(self.timeout)
     }
 
     pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
@@ -240,22 +240,17 @@ impl ApiClient {
         self.request(reqwest::Method::DELETE, url)
     }
 
+    #[allow(dead_code)]
     pub fn head(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
         self.request(reqwest::Method::HEAD, url)
     }
 }
 
-/// 统一构造 HTTP 客户端：全局可配置**总超时**（默认 30 秒）、UA 标识、可选代理（URL 含协议：socks5://、http://、https://）。
-pub(crate) fn build_client(proxy_url: Option<&str>) -> ApiClient {
+/// 统一构造 HTTP 客户端：全局可配置**总超时**（默认 30 秒）、UA 标识（全部直连）。
+pub(crate) fn build_client() -> ApiClient {
     let timeout_secs = REQUEST_TIMEOUT_SECS.load(std::sync::atomic::Ordering::Relaxed);
-    let mut builder = reqwest::Client::builder()
-        .user_agent(concat!("mirrord/", env!("CARGO_PKG_VERSION")));
-    if let Some(url) = proxy_url {
-        match reqwest::Proxy::all(url) {
-            Ok(proxy) => builder = builder.proxy(proxy),
-            Err(e) => tracing::warn!(proxy = %url, error = %e, "代理地址无效，将直连"),
-        }
-    }
+    let builder =
+        reqwest::Client::builder().user_agent(concat!("MirGit/", env!("CARGO_PKG_VERSION")));
     ApiClient {
         inner: builder.build().unwrap_or_default(),
         timeout: std::time::Duration::from_secs(timeout_secs),
@@ -411,55 +406,42 @@ pub fn supports_push_mirrors(pt: PlatformType) -> bool {
 }
 
 /// 根据平台条目构造对应的 provider；不支持的平台类型返回命名错误。
-/// 平台绑定的代理（`proxy_id`）在 `proxies` 中查找并传入。
-pub fn for_entry(entry: &PlatformEntry, proxies: &[ProxyEntry]) -> anyhow::Result<BoxedProvider> {
-    let proxy_url: Option<String> = entry
-        .proxy_id
-        .as_deref()
-        .and_then(|id| proxies.iter().find(|p| p.id == id))
-        .map(|p| p.url.clone());
+pub fn for_entry(entry: &PlatformEntry) -> anyhow::Result<BoxedProvider> {
     match entry.platform_type {
         // Gitea 与 Forgejo 已硬分叉，各自独立实现以便接口/字段差异演进。
         PlatformType::Gitea => Ok(Box::new(gitea::GiteaProvider::new(
             &entry.base_url,
             &entry.token,
-            proxy_url.as_deref(),
         ))),
         PlatformType::Forgejo => Ok(Box::new(forgejo::ForgejoProvider::new(
             &entry.base_url,
             &entry.token,
-            proxy_url.as_deref(),
         ))),
         PlatformType::GitHub => Ok(Box::new(github::GitHubProvider::new(
             &entry.base_url,
             &entry.token,
             &entry.username,
-            proxy_url.as_deref(),
         ))),
         PlatformType::AtomGit => Ok(Box::new(atomgit::AtomGitProvider::new(
             &entry.base_url,
             &entry.token,
             &entry.username,
             &entry.web_token,
-            proxy_url.as_deref(),
         ))),
         PlatformType::Cnb => Ok(Box::new(cnb::CnbProvider::new(
             &entry.base_url,
             &entry.token,
             &entry.username,
-            proxy_url.as_deref(),
         ))),
         PlatformType::GitLab => Ok(Box::new(gitlab::GitLabProvider::new(
             &entry.base_url,
             &entry.token,
             &entry.username,
-            proxy_url.as_deref(),
         ))),
         // 云效仓库全部归属组织，无需个人用户名判定。
         PlatformType::Codeup => Ok(Box::new(codeup::CodeupProvider::new(
             &entry.base_url,
             &entry.token,
-            proxy_url.as_deref(),
         ))),
         // 防御未来新增枚举值在实现前兜底报错（spec: unknown platform type 场景）。
         #[allow(unreachable_patterns)]
@@ -480,7 +462,7 @@ mod tests {
     #[tokio::test]
     async fn build_client_applies_global_request_timeout() {
         set_request_timeout_secs(1);
-        let client = build_client(None);
+        let client = build_client();
         let mut server = mockito::Server::new_async().await;
         let mock = server
             .mock("GET", "/slow")
@@ -721,7 +703,7 @@ mod tests {
                 platform_type,
             );
             // 具体类型不暴露，断言构造成功且不报错。
-            let _provider = for_entry(&entry, &[]).expect("Gitea/Forgejo 应映射到各自 provider");
+            let _provider = for_entry(&entry).expect("Gitea/Forgejo 应映射到各自 provider");
         }
     }
 
@@ -736,7 +718,7 @@ mod tests {
                 "abcdefgh1234",
                 platform_type,
             );
-            let _provider = for_entry(&entry, &[]).expect("GitHub/AtomGit 应映射到对应 provider");
+            let _provider = for_entry(&entry).expect("GitHub/AtomGit 应映射到对应 provider");
         }
     }
 
@@ -751,7 +733,7 @@ mod tests {
                 "abcdefgh1234",
                 platform_type,
             );
-            let _provider = for_entry(&entry, &[]).expect("CNB/Codeup 应映射到对应 provider");
+            let _provider = for_entry(&entry).expect("CNB/Codeup 应映射到对应 provider");
         }
     }
 
@@ -765,100 +747,7 @@ mod tests {
             "abcdefgh1234",
             PlatformType::GitLab,
         );
-        let _provider = for_entry(&entry, &[]).expect("GitLab 应映射到 GitLabProvider");
-    }
-
-    // 临时真实集成测试：全平台第一个仓库，回传原值推送 → 拉取详情核对（跑一次后删除）。
-    #[tokio::test]
-    async fn debug_real_all_platforms_first_repo() {
-        let home = std::env::var("HOME").expect("HOME");
-        let cfg: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(format!("{home}/.config/mirrord/config.json"))
-                .expect("读配置"),
-        )
-        .expect("解析配置");
-        let caches_dir = format!("{home}/.cache/mirrord");
-        let proxies: Vec<crate::models::ProxyEntry> = cfg["proxies"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .map(|px| crate::models::ProxyEntry {
-                        id: px["id"].as_str().unwrap_or("").into(),
-                        name: px["name"].as_str().unwrap_or("").into(),
-                        url: px["url"].as_str().unwrap_or("").into(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        for p in cfg["platforms"].as_array().expect("平台数组") {
-            let name = p["name"].as_str().unwrap_or("").to_string();
-            let ptype: crate::models::PlatformType =
-                serde_json::from_value(p["platform_type"].clone()).expect("类型");
-            let entry = crate::models::PlatformEntry::new(
-                name.clone(),
-                p["username"].as_str().unwrap_or("").to_string(),
-                p["base_url"].as_str().unwrap_or("").to_string(),
-                p["web_url"].as_str().unwrap_or("").to_string(),
-                p["token"].as_str().unwrap_or("").to_string(),
-                ptype,
-            );
-            let mut entry = entry;
-            if let Some(pid) = p.get("proxy_id").and_then(|v| v.as_str()) {
-                entry.proxy_id = Some(pid.to_string());
-            }
-            let cache_path = format!("{caches_dir}/{name}.json");
-            let Ok(cache_text) = std::fs::read_to_string(&cache_path) else {
-                eprintln!("== [{name}] 无缓存，跳过");
-                continue;
-            };
-            let cache: serde_json::Value = serde_json::from_str(&cache_text).expect("解析缓存");
-            let Some(first) = cache["repos"].as_array().and_then(|a| a.first()) else {
-                eprintln!("== [{name}] 缓存为空，跳过");
-                continue;
-            };
-            let owner = first["owner"].as_str().unwrap_or("").to_string();
-            let repo = first["name"].as_str().unwrap_or("").to_string();
-            let desc = first["description"].as_str().unwrap_or("").to_string();
-            let website = first["website"].as_str().unwrap_or("").to_string();
-            let private = first["private"].as_bool().unwrap_or(false);
-            eprintln!("== [{name} / {ptype:?}] 第一个仓库 {owner}/{repo}");
-
-            let provider = match for_entry(&entry, &proxies) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("   ❌ provider 构造失败：{e}");
-                    continue;
-                }
-            };
-            let meta = crate::models::RepoMetadataUpdate {
-                description: Some(desc.clone()),
-                website: if website.is_empty() {
-                    None
-                } else {
-                    Some(website.clone())
-                },
-                private,
-            };
-            if let Err(e) = provider.update_repo_metadata(&owner, &repo, meta).await {
-                eprintln!("   ❌ 推送失败：{e:#}");
-                continue;
-            }
-            match provider.get_repo_details(&owner, &repo).await {
-                Ok(details) => {
-                    let ok = details.description.as_deref() == Some(desc.as_str())
-                        && details.private == private;
-                    eprintln!(
-                        "   {} 拉取成功：description={:?} private={}（期望 {:?}/{private}）",
-                        if ok { "✅" } else { "⚠️ 不一致" },
-                        details.description.as_deref().unwrap_or(""),
-                        details.private,
-                        desc
-                    );
-                }
-                Err(e) => eprintln!("   ❌ 拉取详情失败：{e:#}"),
-            }
-        }
+        let _provider = for_entry(&entry).expect("GitLab 应映射到 GitLabProvider");
     }
 
     #[test]
@@ -872,28 +761,7 @@ mod tests {
                 "abcdefgh1234",
                 platform_type,
             );
-            let _provider = for_entry(&entry, &[]).expect("所有已定义平台类型都应有实现");
+            let _provider = for_entry(&entry).expect("所有已定义平台类型都应有实现");
         }
-    }
-
-    #[test]
-    fn for_entry_resolves_bound_proxy() {
-        let entry = PlatformEntry::new(
-            "p",
-            "alice",
-            "https://git.example.com",
-            "",
-            "abcdefgh1234",
-            PlatformType::Gitea,
-        );
-        let mut entry = entry;
-        let proxy = crate::models::ProxyEntry {
-            id: "px-1".into(),
-            name: "本地".into(),
-            url: "socks5://127.0.0.1:1080".into(),
-        };
-        entry.proxy_id = Some(proxy.id.clone());
-        // 代理存在与否不影响构造，仅影响内部 client 的连接方式。
-        let _provider = for_entry(&entry, &[proxy]).expect("绑定代理的平台应能构造");
     }
 }

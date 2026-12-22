@@ -40,9 +40,9 @@ describe("搜索过滤", () => {
   });
 
   it("路径命中（大小写不敏感）", () => {
-    expect(repoMatchesSearch(r1, "MIRRORD")).toBe(true);
+    expect(repoMatchesSearch(r1, "MiRrOrD")).toBe(true);
     expect(repoMatchesSearch(r1, "jetsung")).toBe(true);
-    expect(repoMatchesSearch(r2, "MIRRORD")).toBe(false);
+    expect(repoMatchesSearch(r2, "MiRrOrD")).toBe(false);
   });
 
   it("描述命中（大小写不敏感）", () => {

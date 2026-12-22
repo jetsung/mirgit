@@ -1,0 +1,14 @@
+{
+  "name": "MirGit",
+  "short_name": "MirGit",
+  "description": "多平台 Git 仓库纯 API 管理器",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2f6fed",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

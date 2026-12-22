@@ -1,4 +1,4 @@
-//! Tauri commands：平台 CRUD、代理 CRUD、配置读取与官方地址补全。
+//! Web handlers 共用的命令层纯函数：平台 CRUD、配置读取与官方地址补全。
 //!
 //! 薄壳约定：参数校验与业务规则在此层以纯函数实现（可单测），命令本身只负责
 //! 取锁 → 调纯函数 → 落盘 → 返回 `Result<T, String>`。令牌对外一律脱敏
@@ -8,14 +8,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
 
-use crate::cache;
-use crate::config;
-use crate::logic;
-use crate::models::{AppConfig, PlatformEntry, PlatformType, ProxyEntry, RepoSummary};
+use crate::models::{AppConfig, PlatformEntry, PlatformType, RepoSummary};
 
 /// 共享应用状态：任务与命令共用（任务体内不持锁）。
+#[allow(dead_code)]
 pub type SharedState = Arc<Mutex<AppStateHolder>>;
 
 /// 持有顶层配置与仓库缓存、运行中任务标志的容器。
@@ -39,7 +36,6 @@ pub struct PlatformView {
     pub username: String,
     pub base_url: String,
     pub web_url: String,
-    pub proxy_id: Option<String>,
     pub team_prefix: String,
     /// 组织名映射规则（该平台的源组织 → 目标组织）。
     pub org_map: Vec<crate::models::OrgMapRule>,
@@ -56,7 +52,6 @@ impl From<&PlatformEntry> for PlatformView {
             username: p.username.clone(),
             base_url: p.base_url.clone(),
             web_url: p.web_url.clone(),
-            proxy_id: p.proxy_id.clone(),
             team_prefix: p.team_prefix.clone(),
             org_map: p.org_map.clone(),
             masked_token: p.masked_token(),
@@ -68,7 +63,8 @@ impl From<&PlatformEntry> for PlatformView {
 
 /// 平台保存草稿（前端提交）：编辑模式 `id` 非空；令牌留空表示沿用原值（仅编辑时）。
 #[derive(Debug, Clone, Deserialize)]
-pub struct PlatformDraft {    #[serde(default)]
+pub struct PlatformDraft {
+    #[serde(default)]
     pub id: Option<String>,
     pub name: String,
     pub platform_type: PlatformType,
@@ -83,8 +79,6 @@ pub struct PlatformDraft {    #[serde(default)]
     pub token: String,
     #[serde(default)]
     pub web_token: String,
-    #[serde(default)]
-    pub proxy_id: Option<String>,
     /// 组织名映射规则（该平台的源组织 → 目标组织；整体覆盖保存）。
     #[serde(default)]
     pub org_map: Vec<crate::models::OrgMapRule>,
@@ -94,40 +88,28 @@ pub struct PlatformDraft {    #[serde(default)]
 #[derive(Debug, Clone, Serialize)]
 pub struct ConfigView {
     pub platforms: Vec<PlatformView>,
-    pub proxies: Vec<ProxyEntry>,
 }
 
 impl From<&AppConfig> for ConfigView {
     fn from(cfg: &AppConfig) -> Self {
         Self {
             platforms: cfg.platforms.iter().map(PlatformView::from).collect(),
-            proxies: cfg.proxies.clone(),
         }
     }
 }
 
-/// 官方地址（自动补全）。
-#[derive(Debug, Clone, Serialize)]
+/// 平台地址预设（`/api/official-urls` 响应；`fixed` 时表单只读）。
+#[derive(Debug, Clone, Copy, Serialize)]
+#[allow(dead_code)]
 pub struct OfficialUrls {
-    pub api: Option<&'static str>,
-    pub web: Option<&'static str>,
-}
-
-/// 代理 URL 校验：必须携带 http/https/socks5 协议前缀。
-pub fn proxy_url_error(url: &str) -> Option<String> {
-    let trimmed = url.trim();
-    let ok = ["http://", "https://", "socks5://"]
-        .iter()
-        .any(|p| trimmed.to_lowercase().starts_with(p));
-    if ok {
-        None
-    } else {
-        Some("代理地址必须以 http://、https:// 或 socks5:// 开头".to_string())
-    }
+    pub api: &'static str,
+    pub web: &'static str,
+    pub fixed: bool,
 }
 
 /// 平台草稿 → 实体（纯函数，可单测）：
-/// - 名称非空；新增时令牌非空，编辑时令牌/网页令牌留空表示沿用原值；
+/// - 名称非空；新增时令牌非空、API 基址非空，编辑时令牌/网页令牌留空表示沿用原值；
+/// - 编辑时**平台类型 / 访问地址 / API 基址不可变更**（保留既有值，忽略草稿中的这三项）；
 /// - Codeup 显示「团队前缀」，其余平台清空该字段。
 pub fn build_platform(
     existing: Option<&PlatformEntry>,
@@ -137,23 +119,13 @@ pub fn build_platform(
     if name.is_empty() {
         return Err("平台名称不能为空".to_string());
     }
-    let base_url = draft.base_url.trim().to_string();
-    if base_url.is_empty() {
-        return Err("API 基址不能为空".to_string());
-    }
-    let is_add = existing.is_none();
-    if is_add && draft.token.trim().is_empty() {
-        return Err("令牌不能为空".to_string());
-    }
     let mut entry = match existing {
         Some(e) => {
             let mut e = e.clone();
             e.name = name.to_string();
             e.username = draft.username.trim().to_string();
-            e.base_url = base_url;
-            e.web_url = draft.web_url.trim().to_string();
+            // 平台类型、访问地址、API 基址不随编辑变更（保留既有值）。
             e.team_prefix = draft.team_prefix.trim().to_string();
-            e.proxy_id = draft.proxy_id.clone();
             // 组织映射：编辑表单整体覆盖（表单始终提交完整列表）。
             e.org_map = draft.org_map.clone();
             // 令牌留空 = 沿用原值（编辑表单可能只改名称等字段）。
@@ -166,6 +138,13 @@ pub fn build_platform(
             e
         }
         None => {
+            let base_url = draft.base_url.trim().to_string();
+            if base_url.is_empty() {
+                return Err("API 基址不能为空".to_string());
+            }
+            if draft.token.trim().is_empty() {
+                return Err("令牌不能为空".to_string());
+            }
             let mut e = PlatformEntry::new(
                 name,
                 draft.username.trim(),
@@ -175,7 +154,6 @@ pub fn build_platform(
                 draft.platform_type,
             );
             e.team_prefix = draft.team_prefix.trim().to_string();
-            e.proxy_id = draft.proxy_id.clone();
             e.web_token = draft.web_token.trim().to_string();
             e.org_map = draft.org_map.clone();
             e
@@ -188,171 +166,16 @@ pub fn build_platform(
 }
 
 /// 读取配置（平台令牌脱敏）。
-#[tauri::command]
-pub fn get_config(state: State<'_, SharedState>) -> Result<ConfigView, String> {
-    let holder = state.lock().map_err(|e| e.to_string())?;
-    Ok(ConfigView::from(&holder.config))
-}
-
 /// 保存平台（新增或编辑）。名称全局唯一；编辑时名称变更同步重命名缓存文件。
 /// 成功返回脱敏视图（前端据此关闭窗体）。
-#[tauri::command]
-pub fn save_platform(
-    state: State<'_, SharedState>,
-    draft: PlatformDraft,
-) -> Result<PlatformView, String> {
-    let mut holder = state.lock().map_err(|e| e.to_string())?;
-    let existing = draft
-        .id
-        .as_deref()
-        .and_then(|id| holder.config.platforms.iter().find(|p| p.id == id).cloned());
-    if holder
-        .config
-        .is_name_taken(draft.name.trim(), draft.id.as_deref())
-    {
-        return Err(format!("平台名称「{}」已存在", draft.name.trim()));
-    }
-    let entry = build_platform(existing.as_ref(), &draft)?;
-    if existing.is_some() {
-        if existing.as_ref().map(|old| old.name.clone()) != Some(entry.name.clone()) {
-            let old_name = existing.as_ref().unwrap().name.clone();
-            cache::rename_platform_cache(&old_name, &entry.name);
-        }
-        // 编辑：原地替换，保留平台在列表中的原排序位置
-        // （先 retain 再 push 会把编辑后的平台挪到列表末尾）。
-        if let Some(slot) = holder
-            .config
-            .platforms
-            .iter_mut()
-            .find(|p| p.id == entry.id)
-        {
-            *slot = entry.clone();
-        } else {
-            holder.config.platforms.push(entry.clone());
-        }
-    } else {
-        holder.config.platforms.push(entry.clone());
-    }
-    config::save_config(&holder.config).map_err(|e| format!("保存配置失败：{e:#}"))?;
-    Ok(PlatformView::from(&entry))
-}
-
 /// 删除平台：清理关联映射并删除对应缓存文件。
-#[tauri::command]
-pub fn delete_platform(state: State<'_, SharedState>, platform_id: String) -> Result<(), String> {
-    let mut holder = state.lock().map_err(|e| e.to_string())?;
-    let name = holder
-        .config
-        .platforms
-        .iter()
-        .find(|p| p.id == platform_id)
-        .map(|p| p.name.clone());
-    if !holder.config.remove_platform(&platform_id) {
-        return Err("平台不存在或已删除".to_string());
-    }
-    if let Some(name) = name {
-        cache::delete_platform_cache(&name);
-    }
-    config::save_config(&holder.config).map_err(|e| format!("保存配置失败：{e:#}"))?;
-    Ok(())
-}
-
-/// 新增代理：校验协议前缀与名称非空，落盘后返回完整代理列表。
-#[tauri::command]
-pub fn add_proxy(
-    state: State<'_, SharedState>,
-    name: String,
-    url: String,
-) -> Result<Vec<ProxyEntry>, String> {
-    let mut holder = state.lock().map_err(|e| e.to_string())?;
-    if name.trim().is_empty() {
-        return Err("代理名称不能为空".to_string());
-    }
-    if let Some(err) = proxy_url_error(&url) {
-        return Err(err);
-    }
-    holder.config.proxies.push(ProxyEntry {
-        id: uuid::Uuid::new_v4().to_string(),
-        name: name.trim().to_string(),
-        url: url.trim().to_string(),
-    });
-    config::save_config(&holder.config).map_err(|e| format!("保存配置失败：{e:#}"))?;
-    Ok(holder.config.proxies.clone())
-}
-
-/// 删除代理：自动解除所有平台与该代理的绑定。
-#[tauri::command]
-pub fn delete_proxy(
-    state: State<'_, SharedState>,
-    proxy_id: String,
-) -> Result<Vec<ProxyEntry>, String> {
-    let mut holder = state.lock().map_err(|e| e.to_string())?;
-    holder.config.proxies.retain(|p| p.id != proxy_id);
-    for platform in &mut holder.config.platforms {
-        if platform.proxy_id.as_deref() == Some(proxy_id.as_str()) {
-            platform.proxy_id = None;
-        }
-    }
-    config::save_config(&holder.config).map_err(|e| format!("保存配置失败：{e:#}"))?;
-    Ok(holder.config.proxies.clone())
-}
-
 /// 平台类型的官方地址（前端表单自动补全）。
-#[tauri::command]
-pub fn official_urls(platform_type: PlatformType) -> OfficialUrls {
-    OfficialUrls {
-        api: logic::official_api_base(platform_type),
-        web: logic::official_web_url(platform_type),
-    }
-}
-
 /// 全局设置视图（对外 DTO）。
 #[derive(Debug, Clone, Serialize)]
+#[allow(dead_code)]
 pub struct GlobalSettingsView {
     /// 单次 HTTP 请求超时秒数。
     pub request_timeout_secs: u64,
-}
-
-/// 读取全局设置。
-#[tauri::command]
-pub fn get_global_settings(state: State<'_, SharedState>) -> Result<GlobalSettingsView, String> {
-    let holder = state.lock().map_err(|e| e.to_string())?;
-    Ok(GlobalSettingsView {
-        request_timeout_secs: holder.config.request_timeout_secs,
-    })
-}
-
-/// 保存全局设置：校验超时范围、写配置、更新全局请求超时并落盘。
-#[tauri::command]
-pub fn set_global_settings(
-    state: State<'_, SharedState>,
-    request_timeout_secs: u64,
-) -> Result<GlobalSettingsView, String> {
-    if let Some(err) = crate::models::request_timeout_secs_error(request_timeout_secs) {
-        return Err(err);
-    }
-    let mut holder = state.lock().map_err(|e| e.to_string())?;
-    holder.config.request_timeout_secs = request_timeout_secs;
-    config::save_config(&holder.config).map_err(|e| format!("保存配置失败：{e:#}"))?;
-    // 立即生效：之后构建的所有 provider 客户端都使用新超时。
-    crate::providers::set_request_timeout_secs(request_timeout_secs);
-    tracing::info!(request_timeout_secs, "全局请求超时已更新");
-    Ok(GlobalSettingsView {
-        request_timeout_secs,
-    })
-}
-
-// ----- 异步任务触发命令（薄壳：取状态 → 派发 tokio 任务，结果经事件回推） -----
-
-/// 选中平台：切换缓存视图，不自动拉取。
-#[tauri::command]
-pub fn select_platform(state: State<'_, SharedState>, platform_id: String) -> Result<(), String> {
-    let mut holder = state.lock().map_err(|e| e.to_string())?;
-    if !holder.config.platforms.iter().any(|p| p.id == platform_id) {
-        return Err("平台不存在".to_string());
-    }
-    holder.selected_platform_id = Some(platform_id);
-    Ok(())
 }
 
 /// 平台列表重排（纯函数，可单测）：按 `ordered_ids` 的顺序重排 `platforms`。
@@ -377,230 +200,6 @@ pub fn reorder_platforms_in_place(
     Ok(())
 }
 
-/// 平台列表拖拽排序：按前端给定的 id 顺序重排并落盘。
-#[tauri::command]
-pub fn reorder_platforms(
-    state: State<'_, SharedState>,
-    ordered_ids: Vec<String>,
-) -> Result<(), String> {
-    let mut holder = state.lock().map_err(|e| e.to_string())?;
-    reorder_platforms_in_place(&mut holder.config.platforms, &ordered_ids)?;
-    config::save_config(&holder.config).map_err(|e| format!("保存配置失败：{e:#}"))?;
-    Ok(())
-}
-
-/// 当前选中的源平台 id（前端重载页面后恢复与后端一致的选中状态）。
-#[tauri::command]
-pub fn get_selected_platform(state: State<'_, SharedState>) -> Result<Option<String>, String> {
-    let holder = state.lock().map_err(|e| e.to_string())?;
-    Ok(holder.selected_platform_id.clone())
-}
-
-/// 仓库列表：当前选中平台的仓库缓存视图。
-#[tauri::command]
-pub fn get_repos(state: State<'_, SharedState>) -> Result<Vec<RepoSummary>, String> {
-    let holder = state.lock().map_err(|e| e.to_string())?;
-    let pid = holder.selected_platform_id.clone().unwrap_or_default();
-    Ok(holder.repos_cache.get(&pid).cloned().unwrap_or_default())
-}
-
-/// 刷新仓库列表（派发异步任务，结果经 `repos-loaded` 事件回推）。
-#[tauri::command]
-pub fn refresh_repos(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    platform_id: String,
-) -> Result<(), String> {
-    crate::tasks::spawn_refresh_repos(app, state.inner().clone(), platform_id);
-    Ok(())
-}
-
-/// 拉取单仓库详情（结果经 `repo-details-loaded` 事件回推）。
-#[tauri::command]
-pub fn fetch_repo_details(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    owner: String,
-    name: String,
-) -> Result<(), String> {
-    crate::tasks::spawn_fetch_details(app, state.inner().clone(), owner, name);
-    Ok(())
-}
-
-/// 仓库信息「保存」：推送元数据并同步列表（结果经 `repo-updated` / `operation-result` 回推）。
-#[tauri::command]
-pub fn update_repo(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    owner: String,
-    name: String,
-    update: crate::models::RepoMetadataUpdate,
-) -> Result<(), String> {
-    crate::tasks::spawn_update_repo(app, state.inner().clone(), owner, name, update);
-    Ok(())
-}
-
-/// 删除远端仓库（删除/刷新互斥；结果经 `repo-deleted` / `operation-result` 回推）。
-#[tauri::command]
-pub fn delete_repo(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    owner: String,
-    name: String,
-) -> Result<(), String> {
-    {
-        let mut holder = state.lock().map_err(|e| e.to_string())?;
-        if holder.repo_deleting {
-            return Err("仓库删除进行中".to_string());
-        }
-        holder.repo_deleting = true;
-    }
-    crate::tasks::spawn_delete_repo(app, state.inner().clone(), owner, name);
-    Ok(())
-}
-
-/// 删除互斥状态查询（顶栏「刷新」与右键「删除」的禁用依据）。
-#[tauri::command]
-pub fn repo_deleting(state: State<'_, SharedState>) -> Result<bool, String> {
-    let holder = state.lock().map_err(|e| e.to_string())?;
-    Ok(holder.repo_deleting)
-}
-
-/// 拉取推送镜像列表（结果经 `mirrors-loaded` 回推）。
-#[tauri::command]
-pub fn list_mirrors(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    owner: String,
-    repo_path: String,
-) -> Result<(), String> {
-    crate::tasks::spawn_list_mirrors(
-        app,
-        state.inner().clone(),
-        owner,
-        repo_path,
-        crate::events::MirrorRefreshSource::List,
-    );
-    Ok(())
-}
-
-/// 添加推送镜像（行内即时执行；结果经 `mirrors-loaded` + `operation-result` 回推）。
-#[tauri::command]
-pub fn add_mirror(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    target_platform_id: String,
-    path: String,
-    source_owner: String,
-    source_repo: String,
-) -> Result<(), String> {
-    crate::tasks::spawn_add_mirror(
-        app,
-        state.inner().clone(),
-        target_platform_id,
-        path,
-        source_owner,
-        source_repo,
-    );
-    Ok(())
-}
-
-/// 移除推送镜像（行内即时执行；结果经 `mirrors-loaded` + `operation-result` 回推）。
-#[tauri::command]
-pub fn remove_mirror(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    mirror_ref: String,
-    source_owner: String,
-    source_repo: String,
-) -> Result<(), String> {
-    crate::tasks::spawn_remove_mirror(
-        app,
-        state.inner().clone(),
-        mirror_ref,
-        source_owner,
-        source_repo,
-    );
-    Ok(())
-}
-
-/// 镜像执行中状态查询（前端弹窗锁定的依据之一）。
-#[tauri::command]
-pub fn mirror_applying(state: State<'_, SharedState>) -> Result<bool, String> {
-    let holder = state.lock().map_err(|e| e.to_string())?;
-    Ok(holder.mirror_applying)
-}
-
-/// 检测目标仓库是否存在（结果经 `target-repo-checked` 回推）。
-#[tauri::command]
-pub fn check_target_repo(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    target_platform_id: String,
-    path: String,
-    description: String,
-) -> Result<(), String> {
-    crate::tasks::spawn_check_target_repo(
-        app,
-        state.inner().clone(),
-        target_platform_id,
-        path,
-        description,
-    );
-    Ok(())
-}
-
-/// 在目标平台创建仓库（结果经 `operation-result` 回推）。
-#[tauri::command]
-pub fn create_target_repo(
-    app: tauri::AppHandle,
-    state: State<'_, SharedState>,
-    target_platform_id: String,
-    path: String,
-    private: bool,
-    description: String,
-) -> Result<(), String> {
-    crate::tasks::spawn_create_target_repo(
-        app,
-        state.inner().clone(),
-        target_platform_id,
-        path,
-        private,
-        description,
-    );
-    Ok(())
-}
-
-// ----- 外部跳转（全项目唯一允许的子进程调用） -----
-
-/// 按平台返回「系统浏览器」命令（纯函数，供单测覆盖 URL 透传）。
-pub fn browser_command(url: &str) -> (String, Vec<String>) {
-    #[cfg(target_os = "linux")]
-    return ("xdg-open".to_string(), vec![url.to_string()]);
-    #[cfg(target_os = "macos")]
-    return ("open".to_string(), vec![url.to_string()]);
-    #[cfg(target_os = "windows")]
-    return (
-        "cmd".to_string(),
-        vec!["/C".to_string(), "start".to_string(), String::new(), url.to_string()],
-    );
-}
-
-/// 调用系统浏览器打开 URL（失败时返回错误供 UI 提示）。
-/// 这是全项目唯一允许的子进程调用：前端一律经 `invoke("open_in_browser", …)` 走此处。
-#[tauri::command]
-pub fn open_in_browser(url: String) -> Result<(), String> {
-    if url.trim().is_empty() {
-        return Err("无法打开浏览器：URL 为空".to_string());
-    }
-    let (program, args) = browser_command(&url);
-    std::process::Command::new(program)
-        .args(args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| anyhow::anyhow!("无法调用浏览器打开 {url}：{e}").to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,16 +217,7 @@ mod tests {
             token: "tk".into(),
             web_token: String::new(),
             org_map: Vec::new(),
-            proxy_id: None,
         }
-    }
-
-    #[test]
-    fn proxy_url_requires_known_scheme() {
-        assert!(proxy_url_error("socks5://127.0.0.1:1080").is_none());
-        assert!(proxy_url_error("HTTPS://proxy.local").is_none());
-        let err = proxy_url_error("ftp://x").expect("未知协议应被拦截");
-        assert!(err.contains("http"));
     }
 
     #[test]
@@ -668,6 +258,32 @@ mod tests {
     }
 
     #[test]
+    fn build_platform_edit_keeps_type_and_urls() {
+        let existing = PlatformEntry::new(
+            "gh",
+            "alice",
+            "https://api.github.com",
+            "https://github.com",
+            "tk",
+            PlatformType::GitHub,
+        );
+        let mut d = draft(PlatformType::GitLab);
+        d.id = Some(existing.id.clone());
+        d.name = "renamed".into();
+        d.platform_type = PlatformType::GitLab;
+        d.base_url = "https://evil.example/api/v4".into();
+        d.web_url = "https://evil.example".into();
+        let updated = build_platform(Some(&existing), &d).expect("编辑应成功");
+        assert_eq!(updated.name, "renamed");
+        assert_eq!(updated.platform_type, PlatformType::GitHub, "类型不可编辑");
+        assert_eq!(
+            updated.base_url, "https://api.github.com",
+            "API 基址不可编辑"
+        );
+        assert_eq!(updated.web_url, "https://github.com", "访问地址不可编辑");
+    }
+
+    #[test]
     fn build_platform_edit_keeps_existing_token_when_blank() {
         let existing = build_platform(None, &draft(PlatformType::Gitea)).unwrap();
         let mut d = draft(PlatformType::Gitea);
@@ -701,22 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_command_passes_url_through() {
-        let (program, args) = browser_command("https://example.com/a/b?x=1");
-        assert!(!program.is_empty());
-        assert!(
-            args.iter().any(|a| a == "https://example.com/a/b?x=1"),
-            "URL 必须原样透传给浏览器命令：{args:?}"
-        );
-    }
-
-    #[test]
-    fn open_in_browser_rejects_blank_url_without_spawning() {
-        let err = open_in_browser("   ".to_string()).expect_err("空 URL 应被拦截");
-        assert!(err.contains("URL 为空"), "失败文案应说明原因：{err}");
-    }
-
-    #[test]
     fn global_settings_timeout_validation() {
         // set_global_settings 的范围校验复用 models 的纯函数（命令层薄壳）。
         assert!(crate::models::request_timeout_secs_error(30).is_none());
@@ -733,7 +333,10 @@ mod tests {
         reorder_platforms_in_place(&mut platforms, &[c.id.clone(), a.id.clone(), b.id.clone()])
             .expect("重排应成功");
         assert_eq!(
-            platforms.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            platforms
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["C", "A", "B"]
         );
     }

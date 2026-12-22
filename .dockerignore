@@ -1,0 +1,11 @@
+# 构建上下文瘦身：本地产物与开发垃圾不进镜像；frontend/dist 由
+# frontend-builder 在镜像内重新构建，避免本地过期产物被 rust-embed 嵌入。
+.git
+target
+frontend/node_modules
+frontend/dist
+data
+*.log
+docs
+site
+openspec

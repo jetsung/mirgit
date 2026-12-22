@@ -40,3 +40,64 @@ select {
   justify-content: center;
   color: var(--fg-weak);
 }
+
+/* ===== 认证门卫（登录 / 首次设置口令） ===== */
+.auth-loading {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  color: var(--muted, #888);
+}
+.auth-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background: var(--surface, #f5f6f8);
+}
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(360px, 90vw);
+  padding: 28px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 12px;
+  background: #fff;
+}
+.auth-card h1 {
+  font-size: 20px;
+  margin: 0;
+}
+.auth-hint {
+  margin: 0;
+  color: var(--muted, #666);
+  font-size: 13px;
+}
+.auth-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.auth-card input {
+  padding: 8px 10px;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 6px;
+  font-size: 14px;
+}
+.auth-card button {
+  padding: 9px 12px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent, #2563eb);
+  color: #fff;
+  font-size: 14px;
+}
+.auth-card button:disabled {
+  opacity: 0.6;
+}
+.auth-error {
+  margin: 0;
+  color: var(--error, #dc2626);
+  font-size: 13px;
+}

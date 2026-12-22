@@ -1,0 +1,126 @@
+# MirGit 的 Docker Compose 定义。在仓库根目录执行：
+#
+#   docker compose -f docker/compose.yaml up -d      # 首次会按需构建 mirgit:dev
+#   docker compose -f docker/compose.yaml logs -f
+#   docker compose -f docker/compose.yaml down
+#
+# 容器使用默认端口 18686 与默认数据目录（工作目录 /app 下的 ./data，即
+# /app/data），无需注入 MIRGIT_LISTEN / MIRGIT_DATA_DIR；其余可选配置仍通过
+# 环境变量注入（优先级高于 config.toml，容器内无需配置文件）：
+#   MIRGIT_ADMIN_PASSWORD  预置管理员口令（仅首次设置口令时生效）。可选。
+#   MIRGIT_DATABASE_URL    数据库连接 URL，按 URL scheme 区分后端；兼容通用别名
+#                          DATABASE_URL（MIRGIT_DATABASE_URL 优先）；未设置/为空时
+#                          默认 SQLite（/app/data/mirgit.db）。可选。
+#   MIRGIT_CACHE_URL       仓库缓存同步地址（Redis / Valkey 协议）；兼容通用别名
+#                          REDIS_URL（MIRGIT_CACHE_URL 优先）；未设置/为空时仅使用
+#                          数据库 repo_cache 表。可选。
+#
+# 数据库默认 SQLite；下方 postgres / mysql 是可选示例服务（compose profiles，
+# 默认不启动），凭据仅用于演示，生产请修改。切换示例：
+#
+#   # PostgreSQL
+#   docker compose -f docker/compose.yaml --profile postgres up -d postgres
+#   MIRGIT_DATABASE_URL='postgres://mirgit:mirgit@postgres:5432/mirgit' \
+#     docker compose -f docker/compose.yaml --profile postgres up -d
+#
+#   # MySQL
+#   docker compose -f docker/compose.yaml --profile mysql up -d mysql
+#   MIRGIT_DATABASE_URL='mysql://mirgit:mirgit@mysql:3306/mirgit' \
+#     docker compose -f docker/compose.yaml --profile mysql up -d
+#
+# 仓库缓存以数据库 repo_cache 表为主；下方 valkey 是可选的同步缓存示例
+# （profile: valkey，默认不启动；刷新时先入库再同步到 Valkey）。启用示例：
+#
+#   docker compose -f docker/compose.yaml --profile valkey up -d valkey
+#   MIRGIT_CACHE_URL='redis://valkey:6379/0' \
+#     docker compose -f docker/compose.yaml --profile valkey up -d
+#
+# 数据落在仓库根的 data/（默认 SQLite 数据库）。容器以 uid 65532 运行，
+# 目录需归属该用户：
+#   mkdir -p data && chown -R 65532:65532 ./data
+#
+# 本地（中国网络）构建默认走 CN.Dockerfile；国际/上线构建把下面
+# dockerfile 改为 docker/Dockerfile（官方源）。
+
+name: mirgit
+
+services:
+  mirgit:
+    image: mirgit:dev
+    container_name: mirgit
+    build:
+      context: ..
+      dockerfile: docker/CN.Dockerfile
+    ports:
+      - "18686:18686"
+    volumes:
+      - ../data:/app/data
+    environment:
+      # 数据库连接 URL：按 scheme 区分（sqlite:// / postgres:// / mysql://）。
+      # 留空时默认 SQLite（/app/data/mirgit.db）。
+      MIRGIT_DATABASE_URL: "${MIRGIT_DATABASE_URL:-}"
+      # 仓库缓存同步地址（redis:// / rediss:// / valkey:// / valkeys://）；
+      # 留空时仅使用数据库 repo_cache 表。
+      MIRGIT_CACHE_URL: "${MIRGIT_CACHE_URL:-}"
+      # 可选：预置管理员口令（仅首次设置口令时生效）
+      # MIRGIT_ADMIN_PASSWORD: "${MIRGIT_ADMIN_PASSWORD}"
+      # 可选：日志级别（RUST_LOG 语法）
+      # RUST_LOG: info
+    restart: unless-stopped
+
+  # 可选示例：PostgreSQL（profile: postgres，默认不启动）
+  # 连接 URL：postgres://mirgit:mirgit@postgres:5432/mirgit
+  postgres:
+    image: postgres:17
+    container_name: mirgit-postgres
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: mirgit
+      POSTGRES_PASSWORD: mirgit
+      POSTGRES_DB: mirgit
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mirgit -d mirgit"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # 可选示例：MySQL（profile: mysql，默认不启动）
+  # 连接 URL：mysql://mirgit:mirgit@mysql:3306/mirgit
+  mysql:
+    image: mysql:8.4
+    container_name: mirgit-mysql
+    profiles: ["mysql"]
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: mirgit
+      MYSQL_USER: mirgit
+      MYSQL_PASSWORD: mirgit
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -umirgit -pmirgit --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # 可选示例：Valkey（Redis 协议兼容的同步缓存，profile: valkey，默认不启动）
+  # 连接 URL：redis://valkey:6379/0（也支持 valkey://valkey:6379/0）
+  valkey:
+    image: valkey/valkey:latest
+    container_name: mirgit-valkey
+    profiles: ["valkey"]
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  mysql-data:

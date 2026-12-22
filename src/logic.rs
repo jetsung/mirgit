@@ -1,49 +1,57 @@
-//! 纯业务逻辑函数：镜像路径推导、搜索/排序、官方地址补全与窗口关闭判定。
-//! 从原 egui `app.rs` 拆出，单测随函数迁移，供 Tauri commands/tasks 与前端共用。
+//! 纯业务逻辑函数：镜像路径推导、搜索/排序与官方地址补全。
+//! 从原 egui `app.rs` 拆出，单测随函数迁移，供 Web handlers/tasks 与前端共用。
 
 use crate::models::{PlatformEntry, PlatformType, RepoSummary};
 
-/// 纯函数：决定点击窗口关闭按钮时是否应隐藏到托盘而非退出。
-/// 只有当托盘可用且并非由托盘发起退出请求时，才拦截关闭并隐藏。
-pub fn should_hide_on_close(has_tray: bool, quit_requested: bool) -> bool {
-    has_tray && !quit_requested
+/// 平台地址预设（添加平台表单用）：
+/// - `fixed = true`：SaaS 官方地址固定，表单只读不可编辑（GitHub / AtomGit / Codeup）；
+/// - `fixed = false`：默认地址（可改为自建实例地址），表单预填（Gitea / Forgejo / CNB / GitLab）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformUrlPreset {
+    pub web: &'static str,
+    pub api: &'static str,
+    pub fixed: bool,
 }
 
-/// 平台类型的官方 API 基址（添加平台时用于自动补全）；暂无固定官方基址的类型返回 `None`。
-pub fn official_api_base(platform_type: PlatformType) -> Option<&'static str> {
+/// 取平台的访问地址 / API 基址预设；每个平台类型均有值。
+pub fn platform_url_preset(platform_type: PlatformType) -> PlatformUrlPreset {
     match platform_type {
-        PlatformType::GitHub => Some("https://api.github.com"),
-        PlatformType::AtomGit => Some("https://api.atomgit.com/api/v5"),
-        PlatformType::Cnb => Some("https://api.cnb.cool"),
-        PlatformType::Codeup => Some("https://openapi-rdc.aliyuncs.com"),
-        PlatformType::Gitea | PlatformType::Forgejo | PlatformType::GitLab => None,
+        PlatformType::GitHub => PlatformUrlPreset {
+            web: "https://github.com",
+            api: "https://api.github.com",
+            fixed: true,
+        },
+        PlatformType::AtomGit => PlatformUrlPreset {
+            web: "https://atomgit.com",
+            api: "https://api.atomgit.com/api/v5",
+            fixed: true,
+        },
+        PlatformType::Codeup => PlatformUrlPreset {
+            web: "https://codeup.aliyun.com",
+            api: "https://openapi-rdc.aliyuncs.com",
+            fixed: true,
+        },
+        PlatformType::Gitea => PlatformUrlPreset {
+            web: "https://gitea.com",
+            api: "https://gitea.com/api/v1",
+            fixed: false,
+        },
+        PlatformType::Forgejo => PlatformUrlPreset {
+            web: "https://codeberg.org",
+            api: "https://codeberg.org/api/v1",
+            fixed: false,
+        },
+        PlatformType::Cnb => PlatformUrlPreset {
+            web: "https://cnb.cool",
+            api: "https://api.cnb.cool",
+            fixed: false,
+        },
+        PlatformType::GitLab => PlatformUrlPreset {
+            web: "https://gitlab.com",
+            api: "https://gitlab.com/api/v4",
+            fixed: false,
+        },
     }
-}
-
-/// 平台类型的官方站点首页（添加平台时用于自动补全）。
-pub fn official_web_url(platform_type: PlatformType) -> Option<&'static str> {
-    match platform_type {
-        PlatformType::GitHub => Some("https://github.com"),
-        PlatformType::AtomGit => Some("https://atomgit.com"),
-        PlatformType::Cnb => Some("https://cnb.cool"),
-        PlatformType::Codeup => Some("https://codeup.aliyun.com"),
-        PlatformType::Gitea | PlatformType::Forgejo | PlatformType::GitLab => None,
-    }
-}
-
-/// 判断给定基址是否为某个平台类型的官方基址（决定切换类型时是否可安全覆盖）。
-pub fn is_known_official_base(base_url: &str) -> bool {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    PlatformType::ALL
-        .iter()
-        .any(|t| official_api_base(*t) == Some(trimmed))
-}
-
-/// 判断可选 URL 是否可用（非空白）。
-pub fn url_is_some(url: &Option<String>) -> bool {
-    url.as_deref()
-        .map(|u| !u.trim().is_empty())
-        .unwrap_or(false)
 }
 
 /// 目标路径拆分：末段为仓库名，前面为归属（无归属段时用目标平台用户名）。
@@ -110,6 +118,7 @@ pub fn normalize_codeup_target_path(
     }
 }
 
+#[allow(dead_code)]
 /// 镜像场景的源仓库标识：优先 URL 路径段（AtomGit 的 `name` 与 `path` 可不同，
 /// 例如 `UniDNS` 与 `unidns`），缺失时回退显示名。
 pub fn mirror_source_path(repo: &RepoSummary) -> String {
@@ -121,6 +130,7 @@ pub fn mirror_source_path(repo: &RepoSummary) -> String {
     }
 }
 
+#[allow(dead_code)]
 /// 镜像目标仓库路径初值：Codeup 的仓库真实路径首段是团队（组织）名，
 /// 只拼两段会得到平台上不存在的地址，故用配置里的团队前缀补全为三段；
 /// 其余平台沿用「用户名/仓库名」。前缀留空时退回两段，不拼出多余的斜杠。
@@ -149,6 +159,7 @@ pub fn apply_org_map(owner: &str, org_map: &[crate::models::OrgMapRule]) -> Stri
     }
 }
 
+#[allow(dead_code)]
 pub fn default_mirror_target_path(
     target: &PlatformEntry,
     source_owner: &str,
@@ -185,6 +196,7 @@ pub fn mirror_target_credentials_error(target: &PlatformEntry) -> Option<String>
     None
 }
 
+#[allow(dead_code)]
 /// 宽松认领：镜像 URL 的主机与该平台一致即认定属于该平台（不再要求路径落在
 /// 用户名/期望目标命名空间下）。用于「已添加镜像的行回填实际路径 + 提供 移除」——
 /// 平台侧已存在的镜像无论目标路径如何改过，都必须在本行显示并可移除，
@@ -193,6 +205,7 @@ pub fn mirror_owned_by_platform(target: &PlatformEntry, mirror_host: &str) -> bo
     target.git_host() == mirror_host
 }
 
+#[allow(dead_code)]
 /// 推送镜像 URL 是否属于该目标平台：主机一致，且路径等于该平台的期望目标路径
 /// （初值随源仓库归属，转移后仍是新归属），或落在平台用户名/团队前缀的命名空间下。
 /// 后者兼容用户手工改过目标路径的情况。
@@ -224,6 +237,7 @@ pub fn mirror_belongs_to(
     false
 }
 
+#[allow(dead_code)]
 /// 截断文本到最多 `max` 个字符，超出以 `...` 结尾（按 Unicode 字符计）。
 pub fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() > max {
@@ -246,6 +260,7 @@ pub fn sanitize_mirror_url(url: &str) -> String {
 
 /// 仓库排序列枚举（支持单列排序）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum RepoSortColumn {
     Path,
     Description,
@@ -253,6 +268,7 @@ pub enum RepoSortColumn {
     Updated,
 }
 
+#[allow(dead_code)]
 /// 判定仓库是否匹配搜索查询词（大小写不敏感，空查询全匹配；路径/描述/可见性 OR 匹配）。
 pub fn repo_matches_search(repo: &RepoSummary, query: &str) -> bool {
     let q = query.trim().to_lowercase();
@@ -281,6 +297,7 @@ fn str_is_non_empty(s: &Option<String>) -> bool {
         .unwrap_or(false)
 }
 
+#[allow(dead_code)]
 /// 仓库比较逻辑：支持单列排序与升降序。
 ///
 /// 规则：
@@ -347,11 +364,13 @@ pub fn compare_repos(
     }
 }
 
+#[allow(dead_code)]
 /// 稳定排序仓库引用切片。
 pub fn sort_repo_refs(repos: &mut [&RepoSummary], column: RepoSortColumn, ascending: bool) {
     repos.sort_by(|a, b| compare_repos(a, b, column, ascending));
 }
 
+#[allow(dead_code)]
 /// 点击列标题切换排序状态：正序（升序）→ 倒序（降序）→ 原来的排序（默认加载顺序），三态循环；
 /// 点击不同列时直接切到该列的正序。
 pub fn toggle_repo_sort(
@@ -396,25 +415,54 @@ mod tests {
     }
 
     #[test]
-    fn github_has_official_api_base() {
-        assert_eq!(
-            official_api_base(PlatformType::GitHub),
-            Some("https://api.github.com")
-        );
-        assert_eq!(
-            official_api_base(PlatformType::AtomGit),
-            Some("https://api.atomgit.com/api/v5")
-        );
-        assert_eq!(official_api_base(PlatformType::Gitea), None);
-    }
-
-    #[test]
-    fn known_official_bases_are_recognized() {
-        assert!(is_known_official_base("https://api.github.com"));
-        assert!(is_known_official_base("https://api.github.com/"));
-        assert!(is_known_official_base("https://api.atomgit.com/api/v5"));
-        assert!(!is_known_official_base("https://git.example.com/api/v1"));
-        assert!(!is_known_official_base(""));
+    fn url_presets_cover_every_platform() {
+        // 固定官方地址（只读）：GitHub / AtomGit / Codeup。
+        for (pt, web, api) in [
+            (
+                PlatformType::GitHub,
+                "https://github.com",
+                "https://api.github.com",
+            ),
+            (
+                PlatformType::AtomGit,
+                "https://atomgit.com",
+                "https://api.atomgit.com/api/v5",
+            ),
+            (
+                PlatformType::Codeup,
+                "https://codeup.aliyun.com",
+                "https://openapi-rdc.aliyuncs.com",
+            ),
+        ] {
+            let p = platform_url_preset(pt);
+            assert_eq!((p.web, p.api, p.fixed), (web, api, true), "{pt:?}");
+        }
+        // 默认地址（可编辑）：Gitea / Forgejo / CNB / GitLab。
+        for (pt, web, api) in [
+            (
+                PlatformType::Gitea,
+                "https://gitea.com",
+                "https://gitea.com/api/v1",
+            ),
+            (
+                PlatformType::Forgejo,
+                "https://codeberg.org",
+                "https://codeberg.org/api/v1",
+            ),
+            (
+                PlatformType::Cnb,
+                "https://cnb.cool",
+                "https://api.cnb.cool",
+            ),
+            (
+                PlatformType::GitLab,
+                "https://gitlab.com",
+                "https://gitlab.com/api/v4",
+            ),
+        ] {
+            let p = platform_url_preset(pt);
+            assert_eq!((p.web, p.api, p.fixed), (web, api, false), "{pt:?}");
+        }
     }
 
     fn entry_of(pt: PlatformType, username: &str, team_prefix: &str) -> PlatformEntry {
@@ -594,14 +642,22 @@ mod tests {
         // 主机一致即认领，全部平台同一规则，不因平台类型或用户名而异。
         let cases: &[(PlatformType, &str, &str)] = &[
             (PlatformType::GitHub, "https://api.github.com", "github.com"),
-            (PlatformType::AtomGit, "https://api.atomgit.com/api/v5", "atomgit.com"),
+            (
+                PlatformType::AtomGit,
+                "https://api.atomgit.com/api/v5",
+                "atomgit.com",
+            ),
             (PlatformType::Cnb, "https://api.cnb.cool", "cnb.cool"),
             (
                 PlatformType::Codeup,
                 "https://openapi-rdc.aliyuncs.com",
                 "codeup.aliyun.com",
             ),
-            (PlatformType::GitLab, "https://gitlab.com/api/v4", "gitlab.com"),
+            (
+                PlatformType::GitLab,
+                "https://gitlab.com/api/v4",
+                "gitlab.com",
+            ),
             (
                 PlatformType::Gitea,
                 "https://git.example.com/api/v1",
@@ -794,9 +850,9 @@ mod tests {
         assert!(repo_matches_search(&r2, "   "));
 
         // 路径命中（大小写不敏感）
-        assert!(repo_matches_search(&r1, "MIRRORD"));
+        assert!(repo_matches_search(&r1, "MiRrOrD"));
         assert!(repo_matches_search(&r1, "jetsung"));
-        assert!(!repo_matches_search(&r2, "MIRRORD"));
+        assert!(!repo_matches_search(&r2, "MiRrOrD"));
 
         // 描述命中（大小写不敏感）
         assert!(repo_matches_search(&r1, "镜像"));
@@ -914,17 +970,5 @@ mod tests {
             Some((RepoSortColumn::Description, true)),
             "换列点击：新列正序"
         );
-    }
-
-    #[test]
-    fn should_hide_on_close_matrix() {
-        // 1. 有托盘且未请求退出：拦截关闭并隐藏到托盘
-        assert!(should_hide_on_close(true, false));
-        // 2. 有托盘但托盘菜单已请求退出：放行退出
-        assert!(!should_hide_on_close(true, true));
-        // 3. 无托盘降级模式且未请求退出：放行退出，保证始终可关闭
-        assert!(!should_hide_on_close(false, false));
-        // 4. 无托盘且请求退出：放行退出
-        assert!(!should_hide_on_close(false, true));
     }
 }

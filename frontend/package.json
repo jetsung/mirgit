@@ -1,28 +1,22 @@
 {
-  "name": "mirrord-frontend",
+  "name": "mirgit-frontend",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "test": "vitest run"
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "test": "vitest run",
+    "typecheck": "astro check"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.1.1",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "astro": "^7.5.3"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.4",
-    "@testing-library/react": "^16.1.0",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
-    "jsdom": "^25.0.1",
-    "typescript": "^5.6.3",
-    "vite": "^5.4.11",
-    "vitest": "^2.1.8"
+    "@astrojs/check": "^0.9.12",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
   }
 }

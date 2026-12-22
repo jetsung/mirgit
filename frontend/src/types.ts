@@ -30,7 +30,6 @@ export interface PlatformView {
   username: string;
   base_url: string;
   web_url: string;
-  proxy_id: string | null;
   team_prefix: string;
   /** 组织名映射规则（该平台的源组织 → 目标组织；批量镜像目标路径推导用）。 */
   org_map: { from: string; to: string }[];
@@ -39,17 +38,9 @@ export interface PlatformView {
   platform_type: PlatformType;
 }
 
-/** 代理条目（models::ProxyEntry）。 */
-export interface ProxyEntry {
-  id: string;
-  name: string;
-  url: string;
-}
-
 /** 配置快照（commands::ConfigView）。 */
 export interface ConfigView {
   platforms: PlatformView[];
-  proxies: ProxyEntry[];
 }
 
 /** 平台保存草稿（commands::PlatformDraft；编辑令牌留空表示沿用原值）。 */
@@ -63,15 +54,15 @@ export interface PlatformDraft {
   team_prefix: string;
   token: string;
   web_token: string;
-  proxy_id: string | null;
   /** 组织名映射规则（该平台的源组织 → 目标组织；整体覆盖保存）。 */
   org_map: { from: string; to: string }[];
 }
 
-/** 官方地址（commands::OfficialUrls）。 */
+/** 平台地址预设（commands::OfficialUrls）：`fixed=true` 固定只读，否则为可编辑默认值。 */
 export interface OfficialUrls {
-  api: string | null;
-  web: string | null;
+  api: string;
+  web: string;
+  fixed: boolean;
 }
 
 /** 推送镜像（models::PushMirrorInfo）。 */

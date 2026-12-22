@@ -148,19 +148,13 @@ impl fmt::Debug for CnbProvider {
 
 impl CnbProvider {
     /// 创建 provider；`base_url` 归一化去尾斜杠。
-    pub fn new(base_url: &str, token: &str, username: &str, proxy_url: Option<&str>) -> Self {
-        Self::with_page_limit(base_url, token, username, proxy_url, DEFAULT_PAGE_LIMIT)
+    pub fn new(base_url: &str, token: &str, username: &str) -> Self {
+        Self::with_page_limit(base_url, token, username, DEFAULT_PAGE_LIMIT)
     }
 
     /// 同 [`CnbProvider::new`]，但允许自定义分页大小（测试用）。
-    pub fn with_page_limit(
-        base_url: &str,
-        token: &str,
-        username: &str,
-        proxy_url: Option<&str>,
-        page_limit: u32,
-    ) -> Self {
-        let client = super::build_client(proxy_url);
+    pub fn with_page_limit(base_url: &str, token: &str, username: &str, page_limit: u32) -> Self {
+        let client = super::build_client();
         let _ = username; // 列表走 /user/repos（当前令牌决定归属），用户名仅供建仓 owner 参考。
         Self {
             client,
@@ -347,7 +341,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .create_repo("jetsung", "demo", true, "源仓库描述")
             .await
@@ -370,7 +364,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .delete_repo("jetsung", "demo")
             .await
@@ -393,7 +387,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let text = provider
             .delete_repo("jetsung", "demo")
             .await
@@ -421,7 +415,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let text = provider
             .delete_repo("jetsung", "demo")
             .await

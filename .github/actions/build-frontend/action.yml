@@ -1,0 +1,22 @@
+# 复用步骤：构建前端产物。rust-embed 在编译期读取 frontend/dist，
+# 任何 cargo（build/test/clippy）job 都必须先执行本 action。
+name: build-frontend
+description: 安装 npm + Node，构建 frontend/dist（rust-embed 编译期依赖）
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "24"
+        cache: npm
+        cache-dependency-path: frontend/package-lock.json
+
+    - name: 安装依赖
+      shell: bash
+      working-directory: frontend
+      run: npm ci
+
+    - name: 生产构建
+      shell: bash
+      working-directory: frontend
+      run: npm run build

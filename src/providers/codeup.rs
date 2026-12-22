@@ -171,18 +171,13 @@ impl<T> MaybeList<T> {
 
 impl CodeupProvider {
     /// 创建 provider；`base_url` 归一化去尾斜杠。
-    pub fn new(base_url: &str, token: &str, proxy_url: Option<&str>) -> Self {
-        Self::with_page_limit(base_url, token, proxy_url, DEFAULT_PAGE_LIMIT)
+    pub fn new(base_url: &str, token: &str) -> Self {
+        Self::with_page_limit(base_url, token, DEFAULT_PAGE_LIMIT)
     }
 
     /// 同 [`CodeupProvider::new`]，但允许自定义分页大小（测试用）。
-    pub fn with_page_limit(
-        base_url: &str,
-        token: &str,
-        proxy_url: Option<&str>,
-        page_limit: u32,
-    ) -> Self {
-        let client = super::build_client(proxy_url);
+    pub fn with_page_limit(base_url: &str, token: &str, page_limit: u32) -> Self {
+        let client = super::build_client();
         Self {
             client,
             domain: normalize_domain(base_url),
@@ -582,7 +577,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", None, 50);
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
         let list = provider.fetch_repos().await.expect("拉取应成功");
         assert_eq!(list.len(), 2);
         assert_eq!(
@@ -638,7 +633,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234");
         provider
             .create_repo("JetsungOrg/sub", "demo", false, "源仓库描述")
             .await
@@ -682,7 +677,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234");
         let err = provider
             .create_repo("JetsungOrg/absent", "demo", false, "d")
             .await
@@ -725,7 +720,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234");
         provider
             .create_repo("JetsungOrg", "demo", true, "d")
             .await
@@ -768,7 +763,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", None, 50);
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
         assert!(
             provider
                 .repo_exists("JetsungOrg/hello", "world")
@@ -799,7 +794,7 @@ mod tests {
             .expect(0)
             .create_async()
             .await;
-        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234");
         let listed = provider.list_push_mirrors("jetsung", "world").await;
         let added = provider
             .add_push_mirror(
@@ -840,7 +835,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", None, 50);
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
         provider
             .delete_repo("JetsungOrg/hello", "world")
             .await
@@ -859,7 +854,7 @@ mod tests {
             .await;
 
         // 同名但归属不同：不得误删他人仓库。
-        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", None, 50);
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
         let err = provider
             .delete_repo("JetsungOrg/other", "world")
             .await
@@ -885,7 +880,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", None, 50);
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
         let err = provider
             .delete_repo("JetsungOrg/hello", "world")
             .await
@@ -898,8 +893,7 @@ mod tests {
 
     #[test]
     fn debug_never_contains_raw_token() {
-        let provider =
-            CodeupProvider::new("https://openapi-rdc.aliyuncs.com", "abcdefgh1234", None);
+        let provider = CodeupProvider::new("https://openapi-rdc.aliyuncs.com", "abcdefgh1234");
         assert!(!format!("{provider:?}").contains("abcdefgh1234"));
         assert!(format!("{provider:?}").contains("****1234"));
     }

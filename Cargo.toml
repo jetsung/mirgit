@@ -1,29 +1,36 @@
 [package]
-name = "mirrord"
+name = "mirgit"
 version = "0.1.0"
 edition = "2024"
+description = "自托管的多平台（Gitea / Forgejo / GitHub / GitLab / AtomGit / CNB / Codeup）Git 仓库与推送镜像纯 API 管理服务"
+license = "Apache-2.0"
+repository = "https://github.com/jetsung/mirgit"
+readme = "README.md"
+keywords = ["git", "mirror", "repository", "self-hosted", "axum"]
+categories = ["command-line-utilities", "web-programming"]
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
+argon2 = "0.6"
+async-stream = "0.3"
 async-trait = "0.1.92"
-directories = "6.0.0"
-reqwest = { version = "0.13.5", features = ["json", "socks", "form"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+axum = { version = "0.8", features = ["macros"] }
+base64 = "0.23"
+redis = { version = "1.8.3", default-features = false, features = ["tokio-comp", "connection-manager", "tokio-rustls-comp"] }
+reqwest = { version = "0.13.5", features = ["json", "form"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "mysql", "chrono"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-uuid = { version = "1.29.0", features = ["v4"] }
-
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-
-base64 = "0.22"
-craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "c39e435cc34417843793df240a0b38bac970179b" }
-craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "c39e435cc34417843793df240a0b38bac970179b" }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio-stream = "0.1"
+toml = "1"
+tower = "0.5"
+tower-sessions = "0.15"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
 mockito = "1.7.2"
-
-[build-dependencies]
-tauri-build = { version = "2", features = [] }

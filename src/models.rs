@@ -1,6 +1,4 @@
-//! 强类型数据模型：配置、平台条目、仓库摘要/详情、元数据更新与同步目标配置。
-
-use std::collections::HashMap;
+//! 强类型数据模型：配置、平台条目、仓库摘要/详情与元数据更新。
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +31,7 @@ pub enum PlatformType {
 
 impl PlatformType {
     /// 全部可选平台类型（UI 下拉用）。
+    #[allow(dead_code)]
     pub const ALL: [PlatformType; 7] = [
         PlatformType::Gitea,
         PlatformType::Forgejo,
@@ -83,9 +82,6 @@ pub struct PlatformEntry {
     /// 平台访问地址（站点首页，如 `https://git.example.com`），供浏览器打开。
     #[serde(default)]
     pub web_url: String,
-    /// 绑定的代理条目 id；`None` 表示直连。
-    #[serde(default)]
-    pub proxy_id: Option<String>,
     /// 网页令牌（AtomGit 专用：网页端内部 API 的登录态 Bearer，与 API token 不同；
     /// 由用户从浏览器 F12 的 web-api 请求头复制填入）。
     #[serde(default)]
@@ -124,7 +120,6 @@ impl PlatformEntry {
             username: username.into(),
             base_url: base_url.into(),
             web_url: web_url.into(),
-            proxy_id: None,
             web_token: String::new(),
             team_prefix: String::new(),
             org_map: Vec::new(),
@@ -134,6 +129,7 @@ impl PlatformEntry {
     }
 
     /// 仓库网页地址：优先使用平台访问地址拼接 `owner/repo`。
+    #[allow(dead_code)]
     pub fn web_repo_url(&self, owner: &str, repo: &str) -> Option<String> {
         let base = self.web_url.trim().trim_end_matches('/');
         if base.is_empty() || owner.is_empty() || repo.is_empty() {
@@ -146,6 +142,7 @@ impl PlatformEntry {
     /// CNB 把「通过 Open API 删除组织下资源」列为**危险操作**，默认关闭，删除仓库会因此被拒；
     /// 组织取仓库 owner 路径的**首段**（CNB 的 `org/group` 多级归属下，开关挂在顶层组织）。
     /// 其他平台无此设置页，返回 `None`。
+    #[allow(dead_code)]
     pub fn group_control_url(&self, owner: &str) -> Option<String> {
         if self.platform_type != PlatformType::Cnb {
             return None;
@@ -232,6 +229,7 @@ pub struct PushMirrorInfo {
 impl PushMirrorInfo {
     /// 解析镜像 URL 的 (host, 归属路径)（去 `.git`；如 `codeup.aliyun.com` +
     /// `jetsung/jetsung/unidns`），用于与平台条目匹配。
+    #[allow(dead_code)]
     pub fn parse_target(&self) -> Option<(String, String)> {
         let rest = self.url.split_once("://").map(|(_, rest)| rest)?;
         let (authority, path) = rest.split_once('/')?;
@@ -318,32 +316,6 @@ pub struct RepoMetadataUpdate {
     pub private: bool,
 }
 
-/// 一个源仓库到镜像/同步目标的配置。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RepoSyncConfig {
-    /// 目标平台条目 id（对应 [`PlatformEntry::id`]）。
-    pub target_platform_id: String,
-    /// 目标归属者（用户或组织）。
-    pub target_owner: String,
-    /// 目标仓库名。
-    pub target_repo: String,
-    /// 目标缺失时是否自动创建。
-    pub auto_create: bool,
-    /// 自动创建时是否设为私有。
-    pub target_private: bool,
-}
-
-/// 一个网络代理条目：URL 内含协议，如 `socks5://127.0.0.1:1080`、`http://…`、`https://…`。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProxyEntry {
-    /// 唯一标识（UUID）。
-    pub id: String,
-    /// 显示名称。
-    pub name: String,
-    /// 代理 URL（含协议）。
-    pub url: String,
-}
-
 /// 单次 HTTP 请求的默认超时秒数（全局设置；可在「全局设置」弹窗调整）。
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 
@@ -363,18 +335,12 @@ pub fn request_timeout_secs_error(secs: u64) -> Option<String> {
     }
 }
 
-/// 顶层本地配置文档（craft-settings 存储为 `config.toml`）。
+/// 运行期配置快照（平台列表 + 全局设置）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     /// 已配置的平台列表。
     #[serde(default)]
     pub platforms: Vec<PlatformEntry>,
-    /// 可选的网络代理列表。
-    #[serde(default)]
-    pub proxies: Vec<ProxyEntry>,
-    /// 仓库同步映射，键为 `{source_platform_id}:{owner}/{repo}`。
-    #[serde(default)]
-    pub repo_mappings: HashMap<String, RepoSyncConfig>,
     /// 单次 HTTP 请求超时秒数（全局设置；旧配置缺省时取 30 秒）。
     #[serde(default = "default_request_timeout_secs")]
     pub request_timeout_secs: u64,
@@ -385,11 +351,6 @@ fn default_request_timeout_secs() -> u64 {
 }
 
 impl AppConfig {
-    /// 生成映射键：`{source_platform_id}:{owner}/{repo}`。
-    pub fn mapping_key(platform_id: &str, owner: &str, repo: &str) -> String {
-        format!("{platform_id}:{owner}/{repo}")
-    }
-
     /// 判断平台名称是否已被其他平台占用（编辑时排除自身）。
     pub fn is_name_taken(&self, name: &str, exclude_id: Option<&str>) -> bool {
         self.platforms
@@ -397,16 +358,11 @@ impl AppConfig {
             .any(|p| p.name == name && Some(p.id.as_str()) != exclude_id)
     }
 
-    /// 移除平台并清理其关联的仓库映射（作为源或作为目标的映射），返回是否发生变更。
+    /// 移除平台，返回是否发生变更。
     pub fn remove_platform(&mut self, platform_id: &str) -> bool {
         let before = self.platforms.len();
         self.platforms.retain(|p| p.id != platform_id);
-        let removed = self.platforms.len() != before;
-        let source_prefix = format!("{platform_id}:");
-        self.repo_mappings.retain(|key, cfg| {
-            !key.starts_with(&source_prefix) && cfg.target_platform_id != platform_id
-        });
-        removed
+        self.platforms.len() != before
     }
 }
 
@@ -669,16 +625,14 @@ mod tests {
     fn app_config_default_is_empty() {
         let cfg = AppConfig::default();
         assert!(cfg.platforms.is_empty());
-        assert!(cfg.repo_mappings.is_empty());
     }
 
     #[test]
     fn request_timeout_defaults_to_30_when_missing_in_config() {
         // 旧配置无 request_timeout_secs 字段：反序列化回退默认 30（向后兼容）。
-        let legacy: AppConfig = serde_json::from_str(
-            r#"{"platforms":[],"proxies":[],"repo_mappings":{}}"#,
-        )
-        .expect("旧配置应能加载");
+        let legacy: AppConfig =
+            serde_json::from_str(r#"{"platforms":[],"proxies":[],"repo_mappings":{}}"#)
+                .expect("旧配置应能加载");
         assert_eq!(legacy.request_timeout_secs, DEFAULT_REQUEST_TIMEOUT_SECS);
         // 序列化写出该字段（下次加载仍显式保留）。
         let text = serde_json::to_string(&legacy).unwrap();
@@ -746,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_platform_cleans_related_mappings() {
+    fn remove_platform_removes_and_reports() {
         let mut cfg = AppConfig::default();
         cfg.platforms.push(PlatformEntry::new(
             "src",
@@ -756,42 +710,9 @@ mod tests {
             "t",
             PlatformType::Gitea,
         ));
-        cfg.platforms.push(PlatformEntry::new(
-            "dst",
-            "u",
-            "https://d/api/v1",
-            "https://d",
-            "t",
-            PlatformType::Forgejo,
-        ));
-        let (src_id, dst_id) = (cfg.platforms[0].id.clone(), cfg.platforms[1].id.clone());
-
-        cfg.repo_mappings.insert(
-            AppConfig::mapping_key(&src_id, "alice", "demo"),
-            RepoSyncConfig {
-                target_platform_id: dst_id.clone(),
-                target_owner: "b".into(),
-                target_repo: "demo".into(),
-                auto_create: false,
-                target_private: true,
-            },
-        );
-        cfg.repo_mappings.insert(
-            AppConfig::mapping_key(&dst_id, "bob", "other"),
-            RepoSyncConfig {
-                target_platform_id: src_id.clone(),
-                target_owner: "a".into(),
-                target_repo: "other".into(),
-                auto_create: false,
-                target_private: true,
-            },
-        );
-
-        assert!(cfg.remove_platform(&src_id));
-        assert_eq!(cfg.platforms.len(), 1);
-        assert_eq!(cfg.platforms[0].id, dst_id);
-        // 以 src 为源的映射与以 src 为目标的映射均被清理。
-        assert!(cfg.repo_mappings.is_empty());
-        assert!(!cfg.remove_platform(&src_id), "重复删除应返回 false");
+        let id = cfg.platforms[0].id.clone();
+        assert!(cfg.remove_platform(&id));
+        assert!(cfg.platforms.is_empty());
+        assert!(!cfg.remove_platform(&id), "重复删除应返回 false");
     }
 }

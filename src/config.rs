@@ -1,299 +1,333 @@
-//! 本地配置存储：`~/.config/mirrord/config.json`（JSON，craft-atomic 原子写，私有权限）。
-//!
-//! - 保存：`serde_json` pretty 序列化 → `craft_atomic` 原子替换（staging 同目录 + fsync），
-//!   含令牌的配置以私有权限（0600）落地。
-//! - 健壮性：损坏的配置文件移开为 `config.json.broken`（保留现场）并以默认值启动，绝不崩溃。
-//! - 历史：曾短暂使用 `craft-settings`（config.toml）；本模块保留对它的**一次性读取导入**
-//!   （`open_at`），保存时将 config.toml 改名为 `config.toml.bak` 完成回退。
+//! Web 服务运行配置：`config.toml` + 环境变量（MIRGIT_LISTEN / MIRGIT_DATA_DIR /
+//! MIRGIT_DATABASE_URL（兼容 `DATABASE_URL`，前者优先）/ MIRGIT_CACHE_URL（兼容
+//! `REDIS_URL`，前者优先）/ MIRGIT_ADMIN_PASSWORD）。
+//! 业务数据在数据库（`db.rs`：默认 SQLite，可选 PostgreSQL / MySQL）；仓库列表缓存
+//! 以数据库 `repo_cache` 表为主数据，配置缓存 URL 时额外同步到 Redis / Valkey（`repo_cache.rs`）。
 
 use std::path::PathBuf;
 
 use anyhow::Context as _;
-use craft_settings::{Settings, SettingsStore};
-use directories::ProjectDirs;
 
-use crate::models::AppConfig;
-
-/// craft-settings 的存储契约（仅用于读取历史 config.toml 的迁移数据）。
-impl Settings for AppConfig {
-    const APP_ID: &'static str = "mirrord";
-    const SCHEMA_VERSION: u32 = 1;
+/// Web 服务运行配置：默认值 <- 配置文件 <- 环境变量。
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// HTTP 监听地址（如 `0.0.0.0:18686`）。
+    pub listen: String,
+    /// 数据目录（默认 SQLite 数据库 `mirgit.db` 所在目录）。
+    pub data_dir: PathBuf,
+    /// 数据库连接 URL（`None` = 默认 SQLite `<data_dir>/mirgit.db`；支持
+    /// `sqlite:` / `postgres:` / `mysql:`）。
+    pub database_url: Option<String>,
+    /// 仓库缓存同步 URL（`None` = 仅写数据库 `repo_cache` 表；配置后每次写库再同步
+    /// 更新 Redis / Valkey，启动时从数据库加载并回填；支持
+    /// `redis://` / `rediss://` / `valkey://` / `valkeys://`）。
+    pub cache_url: Option<String>,
+    /// 预置管理员口令（仅首次设置口令时生效）。
+    pub admin_password: Option<String>,
 }
 
-/// 解析 `mirrord` 的配置目录（XDG/APPDATA 感知）。
-pub fn config_dir() -> anyhow::Result<PathBuf> {
-    ProjectDirs::from("", "", "mirrord")
-        .map(|dirs| dirs.config_dir().to_path_buf())
-        .ok_or_else(|| anyhow::anyhow!("无法解析 mirrord 配置目录"))
+/// 服务配置文件路径：取 `MIRGIT_CONFIG`，未设置时默认当前目录下 `config.toml`。
+pub fn server_config_path() -> PathBuf {
+    std::env::var("MIRGIT_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("config.toml"))
 }
 
-/// 当前生效的配置文件路径。
-pub fn config_path() -> anyhow::Result<PathBuf> {
-    Ok(config_dir()?.join("config.json"))
+#[derive(Debug, Default, serde::Deserialize)]
+struct ServerFileConfig {
+    listen: Option<String>,
+    data_dir: Option<String>,
+    database_url: Option<String>,
+    cache_url: Option<String>,
+    admin_password: Option<String>,
 }
 
-/// 历史 TOML 配置文件路径（craft-settings 时期的产物，读取后废弃）。
-fn legacy_toml_path() -> anyhow::Result<PathBuf> {
-    Ok(config_dir()?.join("config.toml"))
-}
-
-/// 读取配置（带恢复）：
-/// 1. `config.toml`（craft-settings 时期）存在则导入——保存时会将其改名为 `config.toml.bak`；
-/// 2. 否则读取 `config.json`；两者都缺失返回默认值；
-/// 3. 任一文件损坏即移开为 `*.broken` 并回退默认，警告经 `warnings` 返回（UI 显示）。
-pub fn load_config() -> anyhow::Result<(AppConfig, Vec<String>)> {
-    let mut warnings = Vec::new();
-    let toml_path = legacy_toml_path()?;
-    if toml_path.exists() {
-        // craft-settings 时期数据：由 SettingsStore 读取（内部损坏移开 + 备份）。
-        let (store, report) = SettingsStore::<AppConfig>::open_at(&toml_path);
-        let cfg = store.get().clone();
-        // 导入后立即废弃 TOML（改名为 .bak，完成向 JSON 的回退）。
-        let toml_bak = toml_path.with_extension("toml.bak");
-        if !toml_bak.exists() {
-            std::fs::rename(&toml_path, &toml_bak).ok();
-        }
-        if let Some(moved) = &report.broken_moved_to {
-            warnings.push(format!(
-                "配置文件损坏，已移开至 {} 并使用默认配置",
-                moved.display()
-            ));
-        }
-        for err in &report.section_errors {
-            warnings.push(format!(
-                "配置段 {} 解析失败（已用默认值）：{}",
-                err.section, err.message
-            ));
-        }
-        return Ok((cfg, warnings));
-    }
-
-    let json_path = config_path()?;
-    match std::fs::read(&json_path) {
-        Ok(bytes) => match serde_json::from_slice::<AppConfig>(&bytes) {
-            Ok(cfg) => Ok((cfg, warnings)),
+impl ServerConfig {
+    /// 读取服务配置：默认值 <- config.toml <- 环境变量（优先级最高）。
+    pub fn load() -> anyhow::Result<Self> {
+        let path = server_config_path();
+        let file: ServerFileConfig = match std::fs::read(&path) {
+            Ok(bytes) => toml::from_str(&String::from_utf8_lossy(&bytes))
+                .with_context(|| format!("解析服务配置 {} 失败", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ServerFileConfig::default(),
             Err(e) => {
-                let broken = json_path.with_extension("json.broken");
-                std::fs::rename(&json_path, &broken).ok();
-                warnings.push(format!(
-                    "配置文件损坏，已移开至 {} 并使用默认配置：{e}",
-                    broken.display()
-                ));
-                Ok((AppConfig::default(), warnings))
+                return Err(
+                    anyhow::Error::new(e).context(format!("读取服务配置 {} 失败", path.display()))
+                );
             }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((AppConfig::default(), warnings)),
-        Err(e) => {
-            Err(anyhow::Error::new(e).context(format!("读取配置文件 {} 失败", json_path.display())))
+        };
+        let mut cfg = ServerConfig {
+            listen: file.listen.unwrap_or_else(|| DEFAULT_LISTEN.to_string()),
+            data_dir: PathBuf::from(
+                file.data_dir
+                    .unwrap_or_else(|| DEFAULT_DATA_DIR.to_string()),
+            ),
+            database_url: file.database_url.filter(|s| !s.trim().is_empty()),
+            cache_url: file.cache_url.filter(|s| !s.trim().is_empty()),
+            admin_password: file.admin_password.filter(|s| !s.trim().is_empty()),
+        };
+        if let Ok(v) = std::env::var("MIRGIT_LISTEN")
+            && !v.trim().is_empty()
+        {
+            cfg.listen = v.trim().to_string();
         }
+        if let Ok(v) = std::env::var("MIRGIT_DATA_DIR")
+            && !v.trim().is_empty()
+        {
+            cfg.data_dir = PathBuf::from(v.trim());
+        }
+        // `DATABASE_URL` 为通用别名；`MIRGIT_DATABASE_URL` 优先（后写覆盖）。
+        if let Ok(v) = std::env::var("DATABASE_URL")
+            && !v.trim().is_empty()
+        {
+            cfg.database_url = Some(v.trim().to_string());
+        }
+        if let Ok(v) = std::env::var("MIRGIT_DATABASE_URL")
+            && !v.trim().is_empty()
+        {
+            cfg.database_url = Some(v.trim().to_string());
+        }
+        // `REDIS_URL` 为通用别名；`MIRGIT_CACHE_URL` 优先（后写覆盖）。
+        if let Ok(v) = std::env::var("REDIS_URL")
+            && !v.trim().is_empty()
+        {
+            cfg.cache_url = Some(v.trim().to_string());
+        }
+        if let Ok(v) = std::env::var("MIRGIT_CACHE_URL")
+            && !v.trim().is_empty()
+        {
+            cfg.cache_url = Some(v.trim().to_string());
+        }
+        if let Ok(v) = std::env::var("MIRGIT_ADMIN_PASSWORD")
+            && !v.trim().is_empty()
+        {
+            cfg.admin_password = Some(v);
+        }
+        Ok(cfg)
     }
 }
 
-/// 保存配置：JSON pretty + craft-atomic 原子写（私有权限 0600）。
-/// 存在的历史 `config.toml` 同步改名为 `config.toml.bak`（完成回退到 JSON）。
-pub fn save_config(cfg: &AppConfig) -> anyhow::Result<()> {
-    let path = config_path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("创建配置目录 {} 失败", dir.display()))?;
-    }
-    let body = serde_json::to_string_pretty(cfg).context("序列化配置失败")?;
-    craft_atomic::WriteOptions::default()
-        .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
-        .atomic_write(&path, body.as_bytes())
-        .with_context(|| format!("原子写入配置 {} 失败", path.display()))?;
-    let toml_path = legacy_toml_path()?;
-    let toml_bak = toml_path.with_extension("toml.bak");
-    if toml_path.exists() && !toml_bak.exists() {
-        std::fs::rename(&toml_path, &toml_bak).ok();
-    }
-    Ok(())
-}
+/// 默认监听地址。
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:18686";
+/// 默认数据目录。
+pub const DEFAULT_DATA_DIR: &str = "./data";
+
+/// 示例服务配置文件内容（`init` 子命令生成；已存在时不覆盖）。
+pub const EXAMPLE_SERVER_CONFIG: &str = r#"# MirGit 服务配置文件
+# 环境变量（MIRGIT_LISTEN / MIRGIT_DATA_DIR / MIRGIT_DATABASE_URL（兼容
+# DATABASE_URL，MIRGIT_DATABASE_URL 优先）/ MIRGIT_CACHE_URL（兼容 REDIS_URL，
+# MIRGIT_CACHE_URL 优先）/ MIRGIT_ADMIN_PASSWORD）优先级高于本文件。
+
+# HTTP 监听地址
+#listen = "0.0.0.0:18686"
+
+# 数据目录（默认 SQLite 数据库 mirgit.db 的存放位置）
+#data_dir = "./data"
+
+# 数据库连接 URL（不设置时使用 <data_dir>/mirgit.db 的 SQLite）
+# 支持 postgres://user:pass@host:5432/mirgit、mysql://user:pass@host:3306/mirgit、
+# sqlite://<路径>?mode=rwc（自定义 SQLite 文件）
+#database_url = "postgres://mirgit:change-me@127.0.0.1:5432/mirgit"
+
+# 仓库列表缓存同步 URL（不设置时仅写数据库 repo_cache 表；配置后先入库再同步
+# 更新 Redis / Valkey，启动时从数据库回填）
+# 支持 redis://[[user]:pass@]host:6379[/db]、rediss://…、valkey://…、valkeys://…
+#cache_url = "redis://127.0.0.1:6379/0"
+
+# 预置管理员口令（仅首次设置口令时生效；也可用环境变量 MIRGIT_ADMIN_PASSWORD）
+#admin_password = "change-me"
+"#;
 
 #[cfg(test)]
-mod tests {
+mod server_config_tests {
     use super::*;
-    use crate::models::{PlatformEntry, PlatformType, ProxyEntry, RepoSyncConfig};
     use std::fs;
 
-    fn scratch_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "mirrord-config-test-{tag}-{}",
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&dir).expect("创建临时目录");
-        dir
-    }
+    /// 进程级 env 不能并发修改：全部用例串行。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn sample() -> AppConfig {
-        let mut cfg = AppConfig::default();
-        cfg.platforms.push(PlatformEntry::new(
-            "Main Gitea",
-            "alice",
-            "https://git.example.com/api/v1",
-            "https://git.example.com",
-            "abcdefgh1234",
-            PlatformType::Gitea,
-        ));
-        let id = cfg.platforms[0].id.clone();
-        cfg.proxies.push(ProxyEntry {
-            id: "px-1".into(),
-            name: "本地".into(),
-            url: "socks5://127.0.0.1:1080".into(),
-        });
-        cfg.platforms[0].proxy_id = Some("px-1".into());
-        cfg.repo_mappings.insert(
-            AppConfig::mapping_key(&id, "alice", "demo"),
-            RepoSyncConfig {
-                target_platform_id: id,
-                target_owner: "bob".into(),
-                target_repo: "demo-mirror".into(),
-                auto_create: true,
-                target_private: true,
-            },
-        );
-        cfg
-    }
-
-    /// 目录注入版 load（测试用）：复制 load_config 的选取逻辑。
-    fn load_from_dir(dir: &PathBuf) -> (AppConfig, Vec<String>) {
-        let toml_path = dir.join("config.toml");
-        if toml_path.exists() {
-            // open_at 接收目录（内部找 config.toml）。
-            let (store, report) = SettingsStore::<AppConfig>::open_at(dir);
-            let cfg = store.get().clone();
-            let mut warnings = Vec::new();
-            if let Some(moved) = &report.broken_moved_to {
-                warnings.push(format!("配置文件损坏，已移开至 {}", moved.display()));
-            }
-            // 导入后立即废弃 TOML（与正式 load_config 行为一致）。
-            let toml_bak = toml_path.with_extension("toml.bak");
-            if !toml_bak.exists() {
-                std::fs::rename(&toml_path, &toml_bak).ok();
-            }
-            return (cfg, warnings);
-        }
-        let json_path = dir.join("config.json");
-        match std::fs::read(&json_path) {
-            Ok(bytes) => match serde_json::from_slice::<AppConfig>(&bytes) {
-                Ok(cfg) => (cfg, Vec::new()),
-                Err(e) => {
-                    let broken = json_path.with_extension("json.broken");
-                    std::fs::rename(&json_path, &broken).ok();
-                    (AppConfig::default(), vec![format!("配置文件损坏：{e}")])
-                }
-            },
-            Err(_) => (AppConfig::default(), Vec::new()),
-        }
-    }
-
-    fn save_to_dir(dir: &std::path::Path, cfg: &AppConfig) {
-        let json_path = dir.join("config.json");
-        let body = serde_json::to_string_pretty(cfg).expect("序列化");
-        craft_atomic::WriteOptions::default()
-            .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
-            .atomic_write(&json_path, body.as_bytes())
-            .expect("原子写");
-        let toml_path = dir.join("config.toml");
-        let toml_bak = dir.join("config.toml.bak");
-        if toml_path.exists() && !toml_bak.exists() {
-            std::fs::rename(&toml_path, &toml_bak).ok();
+    /// 隔离环境变量：测试内串行修改进程级 env。
+    fn clear_env() {
+        // SAFETY: 测试串行运行，进程级 env 修改无并发风险。
+        unsafe {
+            std::env::remove_var("MIRGIT_CONFIG");
+            std::env::remove_var("MIRGIT_LISTEN");
+            std::env::remove_var("MIRGIT_DATA_DIR");
+            std::env::remove_var("DATABASE_URL");
+            std::env::remove_var("MIRGIT_DATABASE_URL");
+            std::env::remove_var("REDIS_URL");
+            std::env::remove_var("MIRGIT_CACHE_URL");
+            std::env::remove_var("MIRGIT_ADMIN_PASSWORD");
         }
     }
 
     #[test]
-    fn json_roundtrip() {
-        let dir = scratch_dir("roundtrip");
-        let cfg = sample();
-        save_to_dir(&dir, &cfg);
-        let (loaded, warnings) = load_from_dir(&dir);
-        assert!(warnings.is_empty());
-        assert_eq!(loaded, cfg, "JSON 往返应完整还原");
-        // 可读性：JSON 为 pretty 多行而非单行内联。
-        let text = fs::read_to_string(dir.join("config.json")).expect("读");
-        assert!(text.lines().count() > 10, "应为 pretty 多行格式");
-
-        fs::remove_dir_all(&dir).expect("清理");
+    fn defaults_when_no_file_and_no_env() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("mirgit-scfg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        clear_env();
+        unsafe { std::env::set_var("MIRGIT_CONFIG", &path) };
+        let cfg = ServerConfig::load().expect("无文件应取默认值");
+        assert_eq!(cfg.listen, DEFAULT_LISTEN);
+        assert_eq!(cfg.data_dir, PathBuf::from(DEFAULT_DATA_DIR));
+        assert!(cfg.database_url.is_none());
+        assert!(cfg.cache_url.is_none());
+        assert!(cfg.admin_password.is_none());
+        unsafe { std::env::remove_var("MIRGIT_CONFIG") };
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn team_prefix_survives_disk_roundtrip_and_oauth_keys_are_dropped() {
-        let dir = scratch_dir("team-prefix");
-        let mut cfg = AppConfig::default();
-        let mut entry = PlatformEntry::new(
-            "Codeup",
-            "jetsung",
-            "https://openapi-rdc.aliyuncs.com",
-            "https://codeup.aliyun.com",
-            "abcdefgh1234",
-            PlatformType::Codeup,
+    fn file_values_apply() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("mirgit-scfg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "listen = \"127.0.0.1:9999\"\ndata_dir = \"/tmp/mirgit-data\"\ndatabase_url = \"postgres://u:p@localhost/db\"\ncache_url = \"valkey://127.0.0.1:6379\"\nadmin_password = \"from-file\"\n",
+        )
+        .unwrap();
+        clear_env();
+        unsafe { std::env::set_var("MIRGIT_CONFIG", &path) };
+        let cfg = ServerConfig::load().expect("文件配置应生效");
+        assert_eq!(cfg.listen, "127.0.0.1:9999");
+        assert_eq!(cfg.data_dir, PathBuf::from("/tmp/mirgit-data"));
+        assert_eq!(
+            cfg.database_url.as_deref(),
+            Some("postgres://u:p@localhost/db")
         );
-        entry.team_prefix = "jetsung".into();
-        cfg.platforms.push(entry);
-        save_to_dir(&dir, &cfg);
-        let text = fs::read_to_string(dir.join("config.json")).expect("读");
-        assert!(
-            text.contains("\"team_prefix\": \"jetsung\""),
-            "团队前缀应落盘"
+        assert_eq!(cfg.cache_url.as_deref(), Some("valkey://127.0.0.1:6379"));
+        assert_eq!(cfg.admin_password.as_deref(), Some("from-file"));
+        unsafe { std::env::remove_var("MIRGIT_CONFIG") };
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn env_overrides_file() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("mirgit-scfg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "listen = \"127.0.0.1:9999\"\nadmin_password = \"from-file\"\n",
+        )
+        .unwrap();
+        clear_env();
+        unsafe { std::env::set_var("MIRGIT_CONFIG", &path) };
+        unsafe { std::env::set_var("MIRGIT_LISTEN", "0.0.0.0:7777") };
+        unsafe { std::env::set_var("MIRGIT_DATA_DIR", "/tmp/env-data") };
+        unsafe { std::env::set_var("MIRGIT_DATABASE_URL", "mysql://u:p@localhost/db") };
+        unsafe { std::env::set_var("MIRGIT_CACHE_URL", "redis://127.0.0.1:6379/1") };
+        unsafe { std::env::set_var("MIRGIT_ADMIN_PASSWORD", "from-env") };
+        let cfg = ServerConfig::load().expect("环境变量应覆盖文件");
+        assert_eq!(cfg.listen, "0.0.0.0:7777");
+        assert_eq!(cfg.data_dir, PathBuf::from("/tmp/env-data"));
+        assert_eq!(
+            cfg.database_url.as_deref(),
+            Some("mysql://u:p@localhost/db")
         );
-        assert!(
-            !text.contains("oauth_client"),
-            "已退役的 OAuth 字段不应写出"
+        assert_eq!(cfg.cache_url.as_deref(), Some("redis://127.0.0.1:6379/1"));
+        assert_eq!(cfg.admin_password.as_deref(), Some("from-env"));
+        clear_env();
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn database_url_fallback_and_priority() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("mirgit-scfg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "database_url = \"sqlite://file.db?mode=rwc\"\n").unwrap();
+        clear_env();
+        unsafe { std::env::set_var("MIRGIT_CONFIG", &path) };
+
+        // 文件值生效。
+        let cfg = ServerConfig::load().expect("文件 database_url 应生效");
+        assert_eq!(
+            cfg.database_url.as_deref(),
+            Some("sqlite://file.db?mode=rwc")
         );
 
-        // 旧文档残留 OAuth 键：加载不报错，前缀取默认空串。
-        let legacy = r#"{"platforms":[{"id":"p1","name":"ag","username":"u","base_url":"https://api.atomgit.com/api/v5","web_url":"","token":"tk","platform_type":"atomgit","oauth_client_id":"cid","oauth_client_secret":"cs"}],"proxies":[],"repo_mappings":{}}"#;
-        fs::write(dir.join("config.json"), legacy).expect("写旧配置");
-        let (loaded, warnings) = load_from_dir(&dir);
-        assert!(warnings.is_empty());
-        assert_eq!(loaded.platforms[0].team_prefix, "");
-        fs::remove_dir_all(&dir).expect("清理");
+        // DATABASE_URL 作为通用别名覆盖文件值。
+        unsafe { std::env::set_var("DATABASE_URL", "mysql://u:p@localhost/db") };
+        let cfg = ServerConfig::load().expect("DATABASE_URL 应生效");
+        assert_eq!(
+            cfg.database_url.as_deref(),
+            Some("mysql://u:p@localhost/db")
+        );
+
+        // MIRGIT_DATABASE_URL 优先级最高。
+        unsafe { std::env::set_var("MIRGIT_DATABASE_URL", "postgres://u:p@localhost/db") };
+        let cfg = ServerConfig::load().expect("MIRGIT_DATABASE_URL 应优先");
+        assert_eq!(
+            cfg.database_url.as_deref(),
+            Some("postgres://u:p@localhost/db")
+        );
+
+        // MIRGIT_DATABASE_URL 为空视为未设置，回退 DATABASE_URL。
+        unsafe { std::env::set_var("MIRGIT_DATABASE_URL", "  ") };
+        let cfg = ServerConfig::load().expect("空 MIRGIT_DATABASE_URL 应回退");
+        assert_eq!(
+            cfg.database_url.as_deref(),
+            Some("mysql://u:p@localhost/db")
+        );
+
+        clear_env();
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn toml_is_imported_then_retired() {
-        let dir = scratch_dir("toml-import");
-        // 先用 craft-settings 写一份 TOML（模拟历史时期数据）。
-        let (mut store, _) = SettingsStore::<AppConfig>::open_at(&dir);
-        let cfg = sample();
-        store.set(cfg.clone());
-        store.flush().expect("落盘 TOML");
-        assert!(dir.join("config.toml").exists());
+    fn cache_url_fallback_and_priority() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("mirgit-scfg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "cache_url = \"redis://file:6379\"\n").unwrap();
+        clear_env();
+        unsafe { std::env::set_var("MIRGIT_CONFIG", &path) };
 
-        // 读取：应从 TOML 导入并立即废弃 TOML。
-        let (loaded, _) = load_from_dir(&dir);
-        assert_eq!(loaded, cfg);
-        assert!(dir.join("config.toml.bak").exists(), "TOML 应改名为 .bak");
-        assert!(!dir.join("config.toml").exists());
+        // 文件值生效。
+        let cfg = ServerConfig::load().expect("文件 cache_url 应生效");
+        assert_eq!(cfg.cache_url.as_deref(), Some("redis://file:6379"));
 
-        // 保存：写 JSON。
-        save_to_dir(&dir, &cfg);
-        assert!(dir.join("config.json").exists());
+        // REDIS_URL 作为通用别名覆盖文件值。
+        unsafe { std::env::set_var("REDIS_URL", "valkey://127.0.0.1:6379") };
+        let cfg = ServerConfig::load().expect("REDIS_URL 应生效");
+        assert_eq!(cfg.cache_url.as_deref(), Some("valkey://127.0.0.1:6379"));
 
-        // 再读：应来自 JSON。
-        let (loaded2, _) = load_from_dir(&dir);
-        assert_eq!(loaded2, cfg);
+        // MIRGIT_CACHE_URL 优先级最高。
+        unsafe { std::env::set_var("MIRGIT_CACHE_URL", "redis://cache.example.com:6380") };
+        let cfg = ServerConfig::load().expect("MIRGIT_CACHE_URL 应优先");
+        assert_eq!(
+            cfg.cache_url.as_deref(),
+            Some("redis://cache.example.com:6380")
+        );
 
-        fs::remove_dir_all(&dir).expect("清理");
+        // MIRGIT_CACHE_URL 为空视为未设置，回退 REDIS_URL。
+        unsafe { std::env::set_var("MIRGIT_CACHE_URL", "  ") };
+        let cfg = ServerConfig::load().expect("空 MIRGIT_CACHE_URL 应回退");
+        assert_eq!(cfg.cache_url.as_deref(), Some("valkey://127.0.0.1:6379"));
+
+        clear_env();
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn broken_json_is_moved_aside() {
-        let dir = scratch_dir("broken");
-        fs::write(dir.join("config.json"), "{ not valid json").expect("写坏文件");
-        let (cfg, warnings) = load_from_dir(&dir);
-        assert_eq!(cfg, AppConfig::default(), "损坏文件应回退默认");
-        assert!(!warnings.is_empty(), "应有警告");
-        assert!(dir.join("config.json.broken").exists(), "损坏文件应被移开");
-        fs::remove_dir_all(&dir).expect("清理");
-    }
-
-    #[test]
-    fn missing_files_yield_defaults() {
-        let dir = scratch_dir("missing");
-        fs::remove_dir_all(&dir).expect("确保目录不存在");
-        let (cfg, warnings) = load_from_dir(&dir);
-        assert_eq!(cfg, AppConfig::default());
-        assert!(warnings.is_empty());
+    fn broken_file_is_error_not_panic() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("mirgit-scfg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "listen = 12345").unwrap();
+        clear_env();
+        unsafe { std::env::set_var("MIRGIT_CONFIG", &path) };
+        assert!(ServerConfig::load().is_err(), "非法类型应报错");
+        unsafe { std::env::remove_var("MIRGIT_CONFIG") };
+        fs::remove_dir_all(&dir).ok();
     }
 }

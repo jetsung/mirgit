@@ -3,12 +3,7 @@
  * 样例与 src/models.rs / src/commands.rs / src/events.rs 的字段命名一一对应。
  */
 import { describe, expect, it } from "vitest";
-import type {
-  ConfigView,
-  MirrorsLoadedEvent,
-  PushMirrorInfo,
-  RepoSummary,
-} from "./types";
+import type { MirrorsLoadedEvent, PushMirrorInfo, RepoSummary } from "./types";
 
 // ----- 后端序列化样例（snake_case，源自 Rust serde 默认行为） -----
 
@@ -18,17 +13,10 @@ const PLATFORM_VIEW_JSON = `{
   "username": "alice",
   "base_url": "https://git.example.com/api/v1",
   "web_url": "https://git.example.com",
-  "proxy_id": null,
   "team_prefix": "",
   "masked_token": "***********c123",
   "has_web_token": false,
   "platform_type": "gitea"
-}`;
-
-const PROXY_JSON = `{
-  "id": "px-1",
-  "name": "本地",
-  "url": "socks5://127.0.0.1:1080"
 }`;
 
 const REPO_SUMMARY_JSON = `{
@@ -74,19 +62,11 @@ describe("契约：commands 序列化样例", () => {
       "username",
       "base_url",
       "web_url",
-      "proxy_id",
       "team_prefix",
       "masked_token",
       "has_web_token",
       "platform_type",
     ]);
-    const typed: ConfigView["platforms"][number] = view;
-    expect(typed.proxy_id).toBeNull();
-  });
-
-  it("ProxyEntry 样例解析", () => {
-    const proxy = JSON.parse(PROXY_JSON);
-    expect(proxy.url).toMatch(/^socks5:\/\//);
   });
 
   it("RepoSummary 样例解析（含 PushMirrorInfo 全字段）", () => {

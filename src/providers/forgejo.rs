@@ -1,7 +1,7 @@
 //! Forgejo v1 API 的 `GitProvider` 实现。
 //!
 //! Forgejo 已从 Gitea 硬分叉，为允许未来接口/字段差异各自演进，本实现独立于
-//! `gitea.rs`（当前端点结构与 Gitea v1 兼容，依据 `openapi/forgejo.json`）。
+//! `gitea.rs`（当前端点结构与 Gitea v1 兼容，端点索引见 `docs/API.md`）。
 
 use std::fmt;
 
@@ -171,18 +171,13 @@ impl fmt::Debug for ForgejoProvider {
 impl ForgejoProvider {
     /// 创建 provider；`base_url` 可为站点根（`https://git.example.com`）或
     /// API 根（`https://git.example.com/api/v1`），内部统一归一化。
-    pub fn new(base_url: &str, token: &str, proxy_url: Option<&str>) -> Self {
-        Self::with_page_limit(base_url, token, proxy_url, DEFAULT_PAGE_LIMIT)
+    pub fn new(base_url: &str, token: &str) -> Self {
+        Self::with_page_limit(base_url, token, DEFAULT_PAGE_LIMIT)
     }
 
     /// 同 [`ForgejoProvider::new`]，但允许自定义分页大小（测试用）。
-    pub fn with_page_limit(
-        base_url: &str,
-        token: &str,
-        proxy_url: Option<&str>,
-        page_limit: u32,
-    ) -> Self {
-        let client = super::build_client(proxy_url);
+    pub fn with_page_limit(base_url: &str, token: &str, page_limit: u32) -> Self {
+        let client = super::build_client();
         Self {
             client,
             api_root: normalize_api_root(base_url),
@@ -492,7 +487,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::with_page_limit(&server.url(), "abcdefgh1234", None, 1);
+        let provider = ForgejoProvider::with_page_limit(&server.url(), "abcdefgh1234", 1);
         let repos = provider.fetch_repos().await.expect("分页拉取应成功");
 
         assert_eq!(repos.len(), 2);
@@ -530,7 +525,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         let repos = provider.fetch_repos().await.expect("拉取应成功");
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].name, "mine");
@@ -557,7 +552,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         assert!(
             provider
                 .repo_exists("alice", "present")
@@ -584,7 +579,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         provider
             .delete_repo("team", "repo")
             .await
@@ -603,7 +598,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         let err = provider
             .delete_repo("team", "repo")
             .await
@@ -644,7 +639,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         provider
             .create_repo("alice", "demo", true, "源仓库描述")
             .await
@@ -669,7 +664,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         let mirrors = provider
             .list_push_mirrors("alice", "demo")
             .await
@@ -721,7 +716,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         provider
             .add_push_mirror(
                 "alice",
@@ -752,7 +747,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         let err = provider
             .add_push_mirror(
                 "alice",
@@ -787,7 +782,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         provider
             .delete_push_mirror("alice", "demo", "remote1")
             .await
@@ -813,7 +808,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234", None);
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
         provider
             .update_repo_metadata(
                 "alice",
@@ -851,7 +846,7 @@ mod tests {
 
     #[test]
     fn debug_never_contains_raw_token() {
-        let provider = ForgejoProvider::new("https://git.example.com", "abcdefgh1234", None);
+        let provider = ForgejoProvider::new("https://git.example.com", "abcdefgh1234");
         assert!(!format!("{provider:?}").contains("abcdefgh1234"));
         assert!(format!("{provider:?}").contains("****1234"));
     }

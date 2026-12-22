@@ -1,9 +1,7 @@
 /**
- * Tauri IPC 封装层：命令走 invoke（请求/响应），后台进展走 listen（事件订阅）。
- * 命令名与参数名以 Rust 侧 #[tauri::command] 为准（参数默认 camelCase 转换）。
+ * Web API 封装层：命令走 fetch（请求/响应），后台进展走 EventSource（SSE 事件订阅）。
+ * 路由与参数名以 Rust 侧 src/web/mod.rs 的 axum 路由为准（snake_case JSON）。
  */
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ConfigView,
   MirrorsLoadedEvent,
@@ -13,7 +11,6 @@ import type {
   PlatformDraft,
   PlatformType,
   ProgressEvent,
-  ProxyEntry,
   RepoDeletedEvent,
   RepoDetailsLoadedEvent,
   RepoMetadataUpdate,
@@ -24,29 +21,68 @@ import type {
   EVENTS,
 } from "./types";
 
-// ----- 配置读取 -----
+// ----- fetch 基础封装 -----
 
-export const getConfig = () => invoke<ConfigView>("get_config");
-export const getRepos = () => invoke<RepoSummary[]>("get_repos");
+/** 统一请求：JSON 编解码 + 非 2xx 抛出后端文案（commands::biz_error 的 {"error": …}）。 */
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    ...init,
+  });
+  if (!resp.ok) {
+    let message = `请求失败（HTTP ${resp.status}）`;
+    try {
+      const body = (await resp.json()) as { message?: string; error?: string };
+      if (body?.message) message = body.message;
+      else if (body?.error) message = body.error;
+    } catch {
+      // 非 JSON 错误体：保留默认文案
+    }
+    throw new Error(message);
+  }
+  if (resp.status === 204) return undefined as T;
+  return (await resp.json()) as T;
+}
+
+const post = <T>(path: string, body?: unknown) =>
+  call<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
+/** 错误统一抛 Error（message 为后端 `{"message"}` 文案）：组件层 catch 到的是 Error。 */
+
+// ----- 认证 -----
+
+export interface AuthStatus {
+  authenticated: boolean;
+  /** 首次使用需先设置口令（由后端 password_set 取反推导）。 */
+  needs_setup: boolean;
+}
+
+export const authStatus = (): Promise<AuthStatus> =>
+  call<{ authenticated: boolean; password_set: boolean }>("/api/auth/status").then((s) => ({
+    authenticated: s.authenticated,
+    needs_setup: !s.password_set,
+  }));
+export const authSetup = (password: string) => post<void>("/api/auth/setup", { password });
+export const authLogin = (password: string) => post<void>("/api/auth/login", { password });
+export const authLogout = () => post<void>("/api/auth/logout");
+
+// ----- 配置与仓库读取 -----
+
+export const getConfig = () => call<ConfigView>("/api/config");
+export const getRepos = () => call<RepoSummary[]>("/api/repos");
 export const officialUrls = (platformType: PlatformType) =>
-  invoke<OfficialUrls>("official_urls", { platformType });
+  call<OfficialUrls>(`/api/official-urls/${platformType}`);
 
 // ----- 平台 CRUD -----
 
 export const savePlatform = (draft: PlatformDraft) =>
-  invoke<ConfigView["platforms"][number]>("save_platform", { draft });
+  post<ConfigView["platforms"][number]>("/api/platforms", draft);
 export const deletePlatform = (platformId: string) =>
-  invoke<void>("delete_platform", { platformId });
-/** 平台列表拖拽排序：按给定 id 顺序重排并落盘。 */
+  call<void>(`/api/platforms/${encodeURIComponent(platformId)}`, { method: "DELETE" });
+/** 平台列表拖拽排序：按给定 id 顺序重排并落盘（后端接收裸字符串数组）。 */
 export const reorderPlatforms = (orderedIds: string[]) =>
-  invoke<void>("reorder_platforms", { orderedIds });
-
-// ----- 代理 CRUD -----
-
-export const addProxy = (name: string, url: string) =>
-  invoke<ProxyEntry[]>("add_proxy", { name, url });
-export const deleteProxy = (proxyId: string) =>
-  invoke<ProxyEntry[]>("delete_proxy", { proxyId });
+  post<void>("/api/platforms/reorder", orderedIds);
 
 // ----- 全局设置 -----
 
@@ -55,75 +91,118 @@ export interface GlobalSettings {
   request_timeout_secs: number;
 }
 
-export const getGlobalSettings = () => invoke<GlobalSettings>("get_global_settings");
+export const getGlobalSettings = () => call<GlobalSettings>("/api/settings");
 export const setGlobalSettings = (requestTimeoutSecs: number) =>
-  invoke<GlobalSettings>("set_global_settings", { requestTimeoutSecs });
+  call<GlobalSettings>("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ request_timeout_secs: requestTimeoutSecs }),
+  });
 
 // ----- 选择与仓库任务 -----
 
 export const selectPlatform = (platformId: string) =>
-  invoke<void>("select_platform", { platformId });
-/** 当前选中的源平台 id（后端状态；前端页面重载后据此恢复选中状态）。 */
-export const getSelectedPlatform = () =>
-  invoke<string | null>("get_selected_platform");
+  post<void>("/api/select-platform", { platform_id: platformId });
+/** 当前选中的源平台 id（后端状态；返回裸字符串或 null，页面重载后据此恢复选中）。 */
+export const getSelectedPlatform = () => call<string | null>("/api/selected-platform");
 export const refreshRepos = (platformId: string) =>
-  invoke<void>("refresh_repos", { platformId });
+  post<void>("/api/refresh-repos", { platform_id: platformId });
 export const fetchRepoDetails = (owner: string, name: string) =>
-  invoke<void>("fetch_repo_details", { owner, name });
+  post<void>("/api/fetch-repo-details", { owner, name });
 export const updateRepo = (owner: string, name: string, update: RepoMetadataUpdate) =>
-  invoke<void>("update_repo", { owner, name, update });
+  post<void>("/api/update-repo", { owner, name, update });
 export const deleteRepo = (owner: string, name: string) =>
-  invoke<void>("delete_repo", { owner, name });
-export const repoDeleting = () => invoke<boolean>("repo_deleting");
-export const mirrorApplying = () => invoke<boolean>("mirror_applying");
+  post<void>("/api/delete-repo", { owner, name });
+export const repoDeleting = () => call<boolean>("/api/repo-deleting");
+export const mirrorApplying = () => call<boolean>("/api/mirror-applying");
 
 // ----- 镜像任务 -----
 
 export const listMirrors = (owner: string, repoPath: string) =>
-  invoke<void>("list_mirrors", { owner, repoPath });
+  post<void>("/api/list-mirrors", { owner, repo_path: repoPath });
 export const addMirror = (
   targetPlatformId: string,
   path: string,
   sourceOwner: string,
   sourceRepo: string,
-) => invoke<void>("add_mirror", { targetPlatformId, path, sourceOwner, sourceRepo });
+) =>
+  post<void>("/api/add-mirror", {
+    target_platform_id: targetPlatformId,
+    path,
+    source_owner: sourceOwner,
+    source_repo: sourceRepo,
+  });
 export const removeMirror = (
   mirrorRef: string,
   sourceOwner: string,
   sourceRepo: string,
-) => invoke<void>("remove_mirror", { mirrorRef, sourceOwner, sourceRepo });
+) =>
+  post<void>("/api/remove-mirror", {
+    mirror_ref: mirrorRef,
+    source_owner: sourceOwner,
+    source_repo: sourceRepo,
+  });
 export const checkTargetRepo = (
   targetPlatformId: string,
   path: string,
   description: string,
-) => invoke<void>("check_target_repo", { targetPlatformId, path, description });
+) =>
+  post<void>("/api/check-target-repo", {
+    target_platform_id: targetPlatformId,
+    path,
+    description,
+  });
 export const createTargetRepo = (
   targetPlatformId: string,
   path: string,
   privated: boolean,
   description: string,
 ) =>
-  invoke<void>("create_target_repo", {
-    targetPlatformId,
+  post<void>("/api/create-target-repo", {
+    target_platform_id: targetPlatformId,
     path,
     private: privated,
     description,
   });
 
-// ----- 外部跳转（唯一允许的浏览器唤起通道） -----
+// ----- 外部跳转（服务端只回 URL，浏览器打开由前端负责） -----
 
 export const openInBrowser = (url: string) =>
-  invoke<void>("open_in_browser", { url });
+  post<{ url: string }>("/api/open-in-browser", { url }).then((v) => {
+    window.open(v.url, "_blank", "noopener");
+  });
 
-// ----- 事件订阅 -----
+// ----- 事件订阅（SSE） -----
 
 type EventName = (typeof EVENTS)[keyof typeof EVENTS];
+
+/** 单例 EventSource：所有事件共用一条 /api/events 连接。 */
+let source: EventSource | null = null;
+
+function ensureSource(): EventSource {
+  if (!source || source.readyState === EventSource.CLOSED) {
+    source = new EventSource("/api/events");
+  }
+  return source;
+}
+
+export type UnlistenFn = () => void;
 
 export function onEvent<T>(
   name: EventName,
   handler: (payload: T) => void,
 ): Promise<UnlistenFn> {
-  return listen<T>(name, (event) => handler(event.payload));
+  const es = ensureSource();
+  const listener = (event: MessageEvent) => {
+    try {
+      handler(JSON.parse(event.data) as T);
+    } catch (err) {
+      console.error(`事件 ${name} 载荷解析失败`, err);
+    }
+  };
+  es.addEventListener(name, listener as EventListener);
+  return Promise.resolve(() => {
+    es.removeEventListener(name, listener as EventListener);
+  });
 }
 
 export const onProgress = (h: (p: ProgressEvent) => void) => onEvent<ProgressEvent>("progress", h);

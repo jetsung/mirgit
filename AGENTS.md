@@ -1,56 +1,113 @@
-# mirrord 项目约束与开发指南
+# MirGit 项目约束与开发指南
 
-面向 AI Agent 与后续开发者。本文件描述 mirrord（多平台 Git 仓库纯 API 管理器）的固定约束、
+面向 AI Agent 与后续开发者。本文件描述 MirGit（多平台 Git 仓库纯 API 管理器）的固定约束、
 技术栈与 UI 约定，以及**新增平台 provider 的标准清单**。
 
-## 技术栈（Tauri 2 迁移后）
+## 技术栈（Web 架构，migrate-to-web-app 后）
 
-- **架构**：Rust 后端（`src/`）+ Web 前端（`frontend/`，Vite + React + TypeScript）。
-  UI 渲染栈为 WebView（Linux webkit2gtk），Rust 侧专注平台 API、配置/缓存与异步任务。
-- **后端模块**：`main.rs`（tauri::Builder 入口、托盘、关闭拦截）、`commands.rs`（全部
-  `#[tauri::command]` 薄壳，`Result<T, String>`）、`tasks.rs`（tokio 异步任务 + 事件发射）、
-  `events.rs`（事件载荷，禁止携带裸令牌）、`logic.rs`（纯函数：路径推导/搜索排序/官方地址）、
-  `providers/**`、`models.rs`、`config.rs`、`cache.rs`、`tray.rs`（Tauri 托盘 + TrayFlags 降级标志）。
-- **IPC 边界**：命令走请求/响应（前端 `invoke`），后台进展走事件（后端 `emit` → 前端 `listen`）：
-  `progress`、`repos-loaded`、`repo-details-loaded`、`repo-updated`、`repo-deleted`、
-  `mirrors-loaded`、`target-repo-checked`、`operation-result`。事件载荷定义以 `events.rs` 为准，
-  前端 `types.ts` 手写对应 interface（snake_case），以契约测试（`contract.test.ts`）对齐。
-- **前端结构**：`api.ts`（invoke/listen 封装）、`types.ts`（线缆类型）、`components/`
-  （Modal、Toast、PopoverMenu、PlatformSidebar、TopBar、RepoTable、RepoTooltipCard、
-  RepoTooltipCard、PlatformDialog、ProxyManagerDialog、AboutDialog、RepoEditDialog、MirrorTab、
-  CreateTargetConfirm、RepoDeleteConfirm）、`utils/`（repo-filter、mirror-path、display）。
+- **架构**：纯 Web 应用——axum 后端（`src/web/`，数据库持久化：SQLite / PostgreSQL / MySQL）+ 前端（`frontend/`，
+  Astro + TypeScript，纯 Astro 多页 + 原生 DOM，无 React）。单二进制部署，前端产物经 rust-embed 编译期嵌入
+  （`frontend/dist`，astro build 输出），浏览器访问即用；服务端**零子进程**。
+  PWA：`frontend/public/` 的 `manifest.webmanifest`、`sw.js`、`icon-192/512.png` 随构建进入 dist；
+  `src/lib/pwa.ts` 仅生产构建注册 SW（导航网络优先、静态资源缓存优先，`/api/` 不拦截），
+  `web/mod.rs` 的 `lookup_mime` 须覆盖 `application/manifest+json`（参考 unidns）。
+- **后端模块**：`main.rs`（CLI 子命令 init/reset-password/version/help、日志/配置/DB 初始化、
+  `axum::serve` + 优雅停机）、
+  `web/mod.rs`（路由装配、REST handler、SSE、静态资源）、`web/auth.rs`（argon2 口令 +
+  tower-sessions 会话：setup/login/logout/status）、`db.rs`（sqlx `Any` 连接池：
+  SQLite / PostgreSQL / MySQL；按后端迁移 `migrations/{sqlite,postgres,mysql}/` +
+  `platforms`/`settings`/`auth`/`repo_cache` 存取；SQL 模板用 `?` 占位符，PostgreSQL
+  经 `adapt_sql` 改写为 `$1..$n`，MySQL 用反引号 `key` 与 `ON DUPLICATE KEY UPDATE`）、
+  `repo_cache.rs`（仓库列表缓存：数据库 `repo_cache` 表为主数据，写库后再同步
+  Redis / Valkey Hash `mirgit:repo_cache`，启动时从数据库加载并回填；支持
+  `redis://` / `rediss://` / `valkey://` / `valkeys://`）、
+  `commands.rs`（对外 DTO 如 `PlatformView` 与纯业务函数）、`tasks.rs`（tokio 异步任务，
+  结果经 SSE 事件回推）、`events.rs`（事件载荷，禁止携带裸令牌）、`logic.rs`（纯函数）、
+  `providers/**`、`models.rs`、`config.rs`（`config.toml` + 环境变量）。
+- **通信边界**：命令走请求/响应（前端 `api.call` = fetch，非 2xx 抛后端 `{"message"}` 文案），
+  后台进展走 SSE（后端 broadcast → `GET /api/events` → 前端单例 `EventSource`，消息格式
+  `"{event_name}|{json_body}"`）：`progress`、`repos-loaded`、`repo-details-loaded`、
+  `repo-updated`、`repo-deleted`、`mirrors-loaded`、`target-repo-checked`、`operation-result`。
+  事件载荷定义以 `events.rs` 为准，前端 `types.ts` 手写对应 interface（snake_case），
+  以契约测试（`contract.test.ts`）对齐。
+- **REST 端点**（业务路由统一挂 `require_auth` 中间件）：`/api/config`、`/api/platforms`、
+  `/api/platforms/reorder`、`/api/platforms/{id}`、`/api/settings`、
+  `/api/select-platform`、`/api/selected-platform`、`/api/repos`、`/api/refresh-repos`、
+  `/api/fetch-repo-details`、`/api/update-repo`、`/api/delete-repo`、`/api/repo-deleting`、
+  `/api/list-mirrors`、`/api/add-mirror`、`/api/remove-mirror`、`/api/mirror-applying`、
+  `/api/check-target-repo`、`/api/create-target-repo`、`/api/open-in-browser`、`/api/events`；
+  公开端点：`/api/auth/*`、`/api/official-urls/{platform_type}`、`/api/version`、`/`、
+  `/login`、`/setup`、`/app`（Astro 多页入口）、`/favicon.ico`、`/{*path}` 静态资源。
+- **前端结构**（Astro 多页，参考 unidns）：`src/pages/{index,login,setup,app}.astro`
+  （`index` 按登录态重定向 `/setup`/`/login`/`/app`；`login`/`setup` 共用
+  `components/AuthLayout.astro`；`app.astro` 静态骨架 + 脚本引导）、
+  `lib/app.ts`（主应用状态/渲染/SSE/批量驱动器）、`lib/ui.ts`（esc/toast/popover/modal）、
+  `lib/dialogs.ts`（平台弹窗/确认窗/全局设置）、`lib/repo-edit.ts`（仓库编辑+MirrorTab）、
+  `lib/batch.ts`（批量设置镜像）、`api.ts`（fetch + EventSource 封装，`openInBrowser` 返回 URL
+  后自行 `window.open`）、`types.ts`（线缆类型）、`components/*.css`（各弹窗/组件样式）、
+  `utils/`（repo-filter、mirror-path、display）。前端无框架组件与 React 依赖。
 - **类型对齐**：Rust serde 结构即线缆格式；后端新增字段时同步更新 `types.ts` 与契约测试。
+- **部署与 CI**：`docker/Dockerfile`（官方源）/`docker/CN.Dockerfile`（国内源）三阶段构建
+  （node 前端 → rust musl 静态 → distroless nonroot）；`docker/compose.yaml` 映射 18686、
+  挂载 `./data:/app/data`，内含 PostgreSQL / MySQL 示例服务（profiles `postgres` / `mysql`，
+  默认 SQLite；`MIRGIT_DATABASE_URL` 按 URL scheme 切换）；官方镜像 `ghcr.io/jetsung/mirgit:latest`。GitHub Actions
+  （`.github/workflows/`，前端构建复合 action `.github/actions/build-frontend`）：
+  `ci.yml`（前端 typecheck/test/build + Rust fmt/clippy/test）、`docker-dev.yml`（`dev*`
+  分支 → GHCR `:dev` 多架构清单）、`docker-release.yml`（tag/手工触发 → `:<version>` +
+  `:latest`；配置 secrets 后可选同步 Docker Hub / 阿里云 ACR / 腾讯云 TCR）、
+  `release.yml`（`vX.Y.Z`/`-beta*`/`-rc*` tag 或手工指定 tag → GitHub Release 多平台二进制
+  Linux gnu/musl + macOS + Windows 与 SHA256SUMS；`vars.BUILD_EXTRA=true` 时经 workflow_call
+  调 `release-extra.yml` 追加 loongarch64/riscv64 交叉构建）、`release-linux-prerelease.yml`
+  （`-alpha*`/`-preview*` 标签仅构建验证，不发 Release）、`docs.yml`（`docs/**` 与
+  `zensical.toml` 变更 → zensical 构建 `docs/` → `site/` 并发布 gh-pages，可选 SSH/EdgeOne）；
+  文档站点：`docs/`（zensical 文档源：index、01–06 教程、上游平台 API `API.md`、
+  REST 契约 `openapi.yaml`、完整规范 `SPEC.md`）+ `zensical.toml`；
+  本地开发用 `justfile`（backend/frontend/dev/check/build/docs-build/docs-serve/docker/stop）。
 
 ## 核心约束（不可违反）
 
 1. **纯 API 管理器**：绝不执行本地 `git` 命令（clone/push/…）；所有仓库操作仅通过远程平台 REST API。
-   唯一允许的子进程调用是 `commands::open_in_browser`（xdg-open/open/cmd start）；
-   前端一律 `invoke("open_in_browser", …)`，**不得**用 `<a target="_blank">`、`window.open` 等
-   WebView 通道自行唤起浏览器。
-2. **令牌脱敏**：UI 显示与 `tracing` 日志中的令牌必须经 `mask_token()`/`PlatformEntry::masked_token()`
+   服务端**零子进程**：`open_in_browser` handler 只解析并回传目标 URL，
+   前端 `api.openInBrowser(url)` 自行 `window.open(url, "_blank", "noopener")`；
+   **不得**在服务端执行 xdg-open 等外部命令。
+2. **服务端仅输出 JSON/SSE/静态资源，UI 全部在前端**：axum 后端只提供 REST JSON、
+   `/api/events` SSE 与 rust-embed 静态资源（SPA 入口）；所有界面交互、表单校验、
+   弹窗与路由切换均由 `frontend/`（Astro 多页 + 原生 TS）实现，服务端不渲染 HTML 片段、
+   不注入 UI 状态，也不保留任何代理/隧道等网络中转能力（出站直连，代理请在本机网络层解决）。
+3. **令牌脱敏**：UI 显示与 `tracing` 日志中的令牌必须经 `mask_token()`/`PlatformEntry::masked_token()`
    （仅末 4 位可见）；provider 的 `Debug` 手动实现且不得输出裸令牌；`authenticated_clone_url()`
    含明文令牌，仅供导出，禁止写入日志或 UI 常驻文本。前端 `PlatformView` 不含明文令牌；
    事件载荷推送到前端前镜像 URL 必须经 `events::sanitize_mirrors` 剥除凭据段。
-3. **界面渲染永不阻塞**：所有平台 API 请求在 Rust 后端异步任务（`tauri::async_runtime::spawn`）
-   中执行，结果经事件推送到前端；共享状态 `commands::SharedState`（`Arc<Mutex<AppStateHolder>>`），
-   **任务体内不持锁**（只在读写快照的短临界区内加锁）。前端不直接接触令牌组装/镜像 URL 生成。
-4. **配置原子写盘**：经 `craft_atomic`（staging 同目录 + fsync + 私有权限 0600），
-   配置与缓存统一（见 `config.rs`/`cache.rs`）。
-5. **强类型、零 unwrap**：错误经 `anyhow` 上抛，命令层转 `Result<T, String>` 透传中文文案与
-   平台原文；前端在 toast/窗体内显示错误。
-6. **配置向后兼容**：`PlatformEntry` 新增字段必须 `#[serde(default)]`。
-7. **仓库列表语义**：`fetch_repos` 只返回**当前令牌用户拥有的仓库**——owner 必须来自配置的
+4. **界面渲染永不阻塞**：所有平台 API 请求在 `tokio::spawn` 任务中执行，结果经 SSE 事件推送；
+   共享状态 `web::SharedState`（`Arc<Mutex<AppStateHolder>>` + sqlx 连接池 + 仓库缓存后端 + EventHub），
+   **任务体与 axum handler 内锁守卫不得跨 `.await`**——模式为「锁内校验 + 内存变更 +
+   `clone()` 快照 → drop 守卫 → 锁外 await 落库」。前端不直接接触令牌组装/镜像 URL 生成。
+5. **持久化**：业务数据存数据库（`db.rs`：默认 SQLite `<data_dir>/mirgit.db`，可用
+   `database_url` / `MIRGIT_DATABASE_URL` 指向 PostgreSQL / MySQL；`sqlx::migrate!`
+   启动时按后端执行 `migrations/{sqlite,postgres,mysql}/`）；服务配置 `config.toml`
+   （`MIRGIT_CONFIG` 指定路径，默认当前目录）读取优先级默认值 < 文件 < 环境变量
+   （`MIRGIT_LISTEN`/`MIRGIT_DATA_DIR`/`MIRGIT_DATABASE_URL`（兼容 `DATABASE_URL`，前者优先）/
+   `MIRGIT_CACHE_URL`（兼容 `REDIS_URL`，前者优先）/ `MIRGIT_ADMIN_PASSWORD`）。
+   仓库列表缓存始终落数据库 `repo_cache` 表（进程内 `repos_cache` 为读热缓存）；
+   配置 `MIRGIT_CACHE_URL` / `REDIS_URL` 后额外同步 Redis / Valkey（Hash 键
+   `mirgit:repo_cache`）：写路径固定顺序「入库 → 同步 Redis（HSET/HDEL）→ 推送前端」，
+   Redis 写失败仅告警、不回滚入库；启动时从数据库加载（真源）并原子回填 Redis；
+   已配置但连接失败则启动报错（不静默降级）。
+6. **强类型、零 unwrap**：错误经 `anyhow` 上抛，handler 层转 `biz_error`（400 + `{"message"}`
+   中文文案）透传平台原文；前端在 toast/窗体内显示错误。
+7. **配置向后兼容**：`PlatformEntry` 新增字段必须 `#[serde(default)]`。
+8. **仓库列表语义**：`fetch_repos` 只返回**当前令牌用户拥有的仓库**——owner 必须来自配置的
    用户名或令牌本身（CNB 的 `/{owner}/-/repos` 填错用户名会拉到他人/官方组织的仓库）。
    列表展示使用 `path`（`org/repo` 格式，含子孙级，如 GitLab/Codeup 子群组）；
    **Codeup 例外**：`pathWithNamespace` 需剥离首段组织名（组织与内部群组常同名，显示冗余，
    仅剥离显示层，数据层保留完整归属路径供详情/更新 API 使用）。
-8. **限流自动退避**：所有 provider 调用点必须包在 `rate_limited!(&app, || provider.…)` 里
+9. **限流自动退避**：所有 provider 调用点必须包在 `rate_limited!(&app, || provider.…)` 里
    （`tasks.rs` 顶部的宏，转调 `providers::retry_on_rate_limit`）：命中 429/限流文案时
    3s→20s 指数退避、累计不超过 120s 窗口，等待期间经 `progress` 事件回推 UI 提示；
    判定函数 `providers::is_rate_limited` 只认限流，其他错误（401/403/404/网络）直接上抛不重试。
    `retry_on_rate_limit` 与 AtomGit 的镜像排队都依赖 `tokio::time::sleep`，
    故 `Cargo.toml` 的 tokio features **必须含 `"time"`**。
-9. **AtomGit 镜像写入节流与总量上限**：平台另有「单个仓库同时最多 5 条推送镜像」的
+10. **AtomGit 镜像写入节流与总量上限**：平台另有「单个仓库同时最多 5 条推送镜像」的
    总量限制（`MIRROR_TOTAL_LIMIT`，与速率上限是两个独立数字），已达 5 条时前端禁用该行的
    「添加」（「移除」仍可用）且后端 `spawn_add_mirror` 在发请求前再拦一道；
    条数只按已加载的 `push_mirrors` 统计（未加载时按钮本就禁用）。
@@ -65,7 +122,7 @@
    **锁守卫不得跨 `await`**（先算等待时长并释放锁，再 `sleep`）。
    前端不自己分块（镜像增删为行内单条即时执行），限额内的等待全部由 provider
    在请求发起前完成，前端不重复实现计时逻辑；`MIRROR_WRITE_LIMIT` 因此收回模块私有。
-10. **删除仓库只走远端 API**：`GitProvider::delete_repo` 是**必选方法**（无默认拒绝实现）——
+11. **删除仓库只走远端 API**：`GitProvider::delete_repo` 是**必选方法**（无默认拒绝实现）——
     删除是仓库管理的基本操作，每个平台必须各自表态端点形态；实现侧一律
     `status_err_with_body` 透传平台原文 + `scope_hint`（**401 与 403 都追加权限提示**，
     CNB 实测 scope 不足回 **401** 而非 403），**不得吞掉响应体**；
@@ -75,13 +132,13 @@
     归入「危险操作」且**默认关闭**，设置页 `{站点}/{组织}/-/settings/groupControl`
     （`PlatformEntry::group_control_url(owner)`，多级归属取路径**首段**的顶层组织，非 CNB 返回 `None`）。
     约定：provider **照常发请求**（scope 提示里点名该开关），前端在**删除确认窗**为该平台
-    多渲染一行说明 + 「前往组织管控设置」按钮（经 `invoke("open_in_browser")` 跳转）；
+    多渲染一行说明 + 「前往组织管控设置」按钮（经 `api.openInBrowser` 跳转）；
     **不要改成零请求拒绝、也不要给入口加能力门禁**，更不要删掉 `IDENTITY_TICKET_HEADER`。
 
-## UI 约定（Tauri/React 实现侧）
+## UI 约定（Web/Astro 实现侧）
 
-> [SPEC.md](SPEC.md) 是**语言无关的完整功能规范**（依据它可用任何语言复刻本项目）；
-> 本节为 Tauri/React 实现侧约束，与 SPEC.md 同步维护，功能行为冲突时以 SPEC.md 为准。
+> [docs/SPEC.md](docs/SPEC.md) 是**语言无关的完整功能规范**（依据它可用任何语言复刻本项目）；
+> 本节为 Web/Astro 实现侧约束，与 docs/SPEC.md 同步维护，功能行为冲突时以 docs/SPEC.md 为准。
 
 - **布局**：两栏 + 顶栏——左侧平台栏（`PlatformSidebar`，宽度拖拽 200~1/3 窗宽；
   平台条目 HTML5 拖拽排序，drop 后经 `reorder_platforms` 命令重排落盘，乐观更新失败回滚）+ 顶栏（`TopBar`）+
@@ -119,6 +176,10 @@
 - **仓库表交互**：仓库名单击选中、右键上下文菜单（访问/编辑/删除——删除**只打开确认窗**）；
   悬停弹出结构化详情卡片（`RepoTooltipCard`，限宽 420px，移开自动隐藏）：镜像地址经
   `sanitizeMirrorUrl` 剥除凭据、失败计数 >0 用警示色；能力矩阵 `supportsPushMirrors` 与后端一致。
+- **认证页面（Astro 多页）**：`/` 入口页按 `authStatus()` 重定向（未设置口令 → `/setup`，
+  已登录 → `/app`，否则 `/login`）；`/setup`（含确认口令）与 `/login` 独立页面；
+  `/app` 页面脚本先校验登录态再启动主应用；
+  后端对 `/`、`/login`、`/setup`、`/app` 页面放行，其余业务 API 一律 401 由前端提示。
 - **仓库编辑弹窗（`RepoEditDialog`，宽度固定 640）**：标签页式（`role="tab"`）——
   「仓库信息」（保存直推上游，主页空串回传 `null` 表示清空；草稿在打开/切换仓库时初始化，
   编辑期间详情响应**不覆盖**草稿）与「仓库镜像」（`MirrorTab`，仅源平台支持推送镜像时渲染）。
@@ -144,20 +205,28 @@
 - **仓库删除确认窗（`RepoDeleteConfirm`）**：GitLab 回收站提示；CNB 组织管控说明 +
   「前往组织管控设置」跳转（`groupControlUrl` 仅 CNB 非空）；确认后 `delete_repo`（删除与刷新
   互斥由后端 `repo_deleting` 标志保证，成功/失败两个出口都复位；写盘失败由后端回滚内存并提示）。
-- **托盘与窗口（`tray.rs`/`main.rs`）**：Tauri 托盘 API——菜单「打开 / 隐藏」「退出」，
-  左键单击 `show + unminimize + set_focus`；创建失败 `tracing::warn!` 降级
-  （`TrayFlags { has_tray }`）；关闭拦截：`CloseRequested` → `logic::should_hide_on_close`
-  判定（有托盘则 `prevent_close` + `hide()`，无托盘直接退出），托盘「退出」直接 `app.exit(0)`。
-  不再保留 qdbus/wmctrl 旧脚本；窗口图标经 `tauri.conf.json` bundle 配置 +
-  `assets/linux/mirrord.desktop`（`StartupWMClass=mirrord`）生效。
+- **浏览器直达**：所有「访问」类按钮一律经 `api.openInBrowser(url)`（内部
+  `POST /api/open-in-browser` 校验 URL 后 `window.open`），不存在托盘/窗口管理逻辑
+  （Tauri 已移除）。
 
-## 缓存与配置
+## 数据存储与会话
 
-- 配置：`~/.config/mirrord/config.json`（JSON pretty；`config.rs`；craft-atomic 原子写、私有权限 0600）。
-  历史注：曾短暂使用 craft-settings（config.toml），已回退 JSON；启动时自动导入并废弃遗留
-  `config.toml`（改名为 `config.toml.bak`）。
-- 仓库缓存：`~/.cache/mirrord/平台名称.json`，内容 `{"platform_id", "repos"}`（`cache.rs`；
-  craft-atomic 原子写）；名称净化非法字符；平台改名时同步重命名，删除平台时删除文件；损坏文件跳过。
+- 数据库（`db.rs`；`migrations/{sqlite,postgres,mysql}/`，默认 SQLite `<data_dir>/mirgit.db`，
+  可切换 PostgreSQL / MySQL）：`platforms`（平台条目，含 org_map 等）、
+  `settings`（键值：选中平台、全局设置如 request_timeout_secs）、`auth`（管理员口令 argon2id 哈希）、
+  `repo_cache`（按 platform_id 的仓库列表缓存，主数据；配置缓存 URL 时同步到 Redis / Valkey Hash）。SQL 模板统一 `?` 占位符（PostgreSQL 改写
+  `$1..$n`）；迁移脚本按后端目录维护，启动时执行（既有 SQLite 库的 `0001_init` 校验和不改变）。
+- **仓库缓存**：`repo_cache::RepoCache`——数据库 `repo_cache` 表为主数据；配置
+  `MIRGIT_CACHE_URL`（兼容 `REDIS_URL`，前者优先；`config.toml` 的 `cache_url`）后
+  额外同步 Redis / Valkey（同一 Redis 协议，Valkey scheme 归一化为 `redis://`/`rediss://`），
+  全部平台缓存存于 Hash `mirgit:repo_cache`（field = platform_id，value = 仓库摘要 JSON）；
+  写顺序「数据库 → Redis/Valkey → 返回前端」，启动从数据库加载并回填 Redis；
+  进程内 `AppStateHolder.repos_cache` 始终是读热缓存。
+- **会话**：`tower-sessions`（`SessionManagerLayer::new(MemoryStore::default())`，
+  进程内存储，重启即失效）；会话键 `authenticated: bool`（`auth::SESSION_AUTH_KEY`）；
+  setup/login 成功即 `session.insert`，logout `remove`；口令经 argon2id 哈希存 `auth` 表。
+- **SSE**：`EventHub`（`tokio::sync::broadcast` channel(256)），任务推送、`/api/events`
+  消费；客户端断开即丢弃，不重放。
 
 ## 新增平台 provider 清单（按顺序）
 
@@ -165,8 +234,9 @@
 
 1. **`src/models.rs`**：`PlatformType` 加变体 + `ALL` 数组 + `display_name()`；
    官方 API 主机与 git 主机不同时，在 `PlatformEntry::git_host()` 加映射（如 `api.github.com → github.com`）。
-2. **`src/logic.rs`**：`official_api_base()` 与 `official_web_url()` 加官方地址（用于表单自动补全；
-   前端 `PlatformDialog` 经 `official_urls` 命令读取）。
+2. **`src/logic.rs`**：`platform_url_preset()` 加该平台的访问地址/API 基址预设与 `fixed` 标志
+   （SaaS 固定地址 `fixed=true` 只读；自建服务给默认地址 `fixed=false` 可改；前端添加平台经
+   `GET /api/official-urls/{platform_type}` 读取）。
 3. **`src/providers/<platform>.rs`** 新文件，实现 `GitProvider` 六方法：
    - `fetch_repos`：分页拉取直到空页；**只返回当前令牌用户拥有的仓库**（owner 来自配置用户名
      或令牌，不得拉取他人/官方组织的仓库）；**只保留 admin 权限仓库**
@@ -210,7 +280,8 @@
      三条都返回「不支持推送镜像」且 `expect(0)` 无任何请求发出；
    - base_url 归一化（官方/自建两种形态）；
    - `Debug` 不含裸令牌。
-6. **表单自动补全**：若平台有官方 API/站点地址，在第 2 步补齐即自动生效（经 `official_urls` 命令）。
+6. **表单地址预设**：在第 2 步补齐后自动生效：添加平台切换类型时按预设回填（固定只读或默认可改，
+   并清空其它字段）；编辑平台时平台类型/访问地址/API 基址只读不可改。
 7. **工件**：`openspec/changes/init-mirrord-app/specs/platform-providers/spec.md` 加 requirement
    （鉴权头 + 建仓端点场景）；`tasks.md` 加任务并勾选。
 
@@ -256,10 +327,10 @@
   该开关无查询 API，需用户到 `{站点}/{组织}/-/settings/groupControl` 手动开启；
   删除确认窗已给出说明行与一键跳转，开启后当前实现即正常生效。
   首次使用请拿一次性测试仓库验证。
-- **Tauri 迁移待实机验证**：托盘（左键唤回、菜单打开/隐藏）、关闭到托盘与恢复、
-  WebView 窗口在各 Linux 桌面环境的行为——GUI 行为由用户按 SPEC.md 自测。
-- **验证红线（事故教训）**：**不得**在用户真实桌面（`DISPLAY=:0`）启动本应用并模拟点击来做「端到端验证」——
+- **Docker 部署**：`docker compose -f docker/compose.yaml up -d`（数据卷 `./data` 需
+  `chown -R 65532:65532`）；国际/上线构建用 `docker/Dockerfile`，中国网络用
+  `docker/CN.Dockerfile`；端到端浏览器实测（登录 → 平台 → 仓库 → 镜像 + SSE）由用户执行。
+- **验证红线（事故教训）**：**不得**在用户真实桌面/浏览器会话中模拟点击来做「端到端验证」——
   应用加载的是真实令牌，误点删除即真实销毁远端仓库且不可恢复。验证一律以
-  `cargo test` + `cargo clippy --all-targets`（后端 mockito 断言）与前端 `tsc` + `vitest`
-  + `npm run build` 为准，GUI 交给用户自测。
-- `openapi/atomgit.json` 内容有误（实为无关的 unidns 规范），待替换。
+  `cargo test` + `cargo clippy --all-targets`（后端 mockito 断言）与前端 `astro check` + `vitest`
+  + `npm run build` 为准，浏览器操作交给用户自测。

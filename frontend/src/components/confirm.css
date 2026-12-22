@@ -13,9 +13,7 @@
   margin-top: 12px;
 }
 
-.confirm-actions button,
-.proxy-add button,
-.proxy-item button {
+.confirm-actions button {
   padding: 6px 16px;
   border: 1px solid var(--border, #d8dbe2);
   border-radius: 6px;

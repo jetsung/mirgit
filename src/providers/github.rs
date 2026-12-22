@@ -141,19 +141,13 @@ impl fmt::Debug for GitHubProvider {
 
 impl GitHubProvider {
     /// 创建 provider；`base_url` 可为官方 API（`https://api.github.com`）或 GHE（`https://host` 或 `/api/v3`）。
-    pub fn new(base_url: &str, token: &str, username: &str, proxy_url: Option<&str>) -> Self {
-        Self::with_page_limit(base_url, token, username, proxy_url, DEFAULT_PAGE_LIMIT)
+    pub fn new(base_url: &str, token: &str, username: &str) -> Self {
+        Self::with_page_limit(base_url, token, username, DEFAULT_PAGE_LIMIT)
     }
 
     /// 同 [`GitHubProvider::new`]，但允许自定义分页大小（测试用）。
-    pub fn with_page_limit(
-        base_url: &str,
-        token: &str,
-        username: &str,
-        proxy_url: Option<&str>,
-        page_limit: u32,
-    ) -> Self {
-        let client = super::build_client(proxy_url);
+    pub fn with_page_limit(base_url: &str, token: &str, username: &str, page_limit: u32) -> Self {
+        let client = super::build_client();
         Self {
             client,
             api_root: normalize_api_root(base_url),
@@ -395,8 +389,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider =
-            GitHubProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", None, 1);
+        let provider = GitHubProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", 1);
         let repos = provider.fetch_repos().await.expect("分页拉取应成功");
 
         assert_eq!(repos.len(), 2);
@@ -437,7 +430,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let repos = provider.fetch_repos().await.expect("拉取应成功");
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].name, "mine");
@@ -475,7 +468,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .create_repo("jetsung", "demo", true, "源仓库描述")
             .await
@@ -506,7 +499,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .update_repo_metadata(
                 "jetsung",
@@ -535,7 +528,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .delete_repo("jetsung", "demo")
             .await
@@ -555,7 +548,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let text = provider
             .delete_repo("jetsung", "demo")
             .await
@@ -589,7 +582,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         provider
             .delete_repo("jetsung", "old")
             .await
@@ -610,7 +603,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
         let text = provider
             .delete_repo("jetsung", "absent")
             .await
@@ -647,8 +640,7 @@ mod tests {
 
     #[test]
     fn debug_never_contains_raw_token() {
-        let provider =
-            GitHubProvider::new("https://api.github.com", "abcdefgh1234", "jetsung", None);
+        let provider = GitHubProvider::new("https://api.github.com", "abcdefgh1234", "jetsung");
         assert!(!format!("{provider:?}").contains("abcdefgh1234"));
         assert!(format!("{provider:?}").contains("****1234"));
     }

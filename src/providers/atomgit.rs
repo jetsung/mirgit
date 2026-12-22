@@ -149,6 +149,7 @@ struct AtomGitPermissions {
 /// 旧缓存归一化：历史版本把创建者写进了 `owner`、把显示名写进了 `name`。
 /// 启动后（刷新之前）也要能正确寻址：`owner` 按 `full_name` 归属修正，
 /// `name` 按 `path`（API 寻址段）修正，避免用创建者/显示名命中 404 或同名旧项目。
+#[allow(dead_code)]
 pub fn normalize_cached_repos(repos: &mut [RepoSummary]) {
     for repo in repos {
         if !repo.path.is_empty() && repo.name != repo.path {
@@ -286,21 +287,8 @@ impl fmt::Debug for AtomGitProvider {
 impl AtomGitProvider {
     /// 创建 provider；`base_url` 可为 API 根（`https://api.atomgit.com` 或带 `/api/v5`），内部统一归一化。
     /// `web_token` 为网页端内部 API 的登录态（镜像创建/删除用，API token 不同）。
-    pub fn new(
-        base_url: &str,
-        token: &str,
-        username: &str,
-        web_token: &str,
-        proxy_url: Option<&str>,
-    ) -> Self {
-        Self::with_page_limit(
-            base_url,
-            token,
-            username,
-            web_token,
-            proxy_url,
-            DEFAULT_PAGE_LIMIT,
-        )
+    pub fn new(base_url: &str, token: &str, username: &str, web_token: &str) -> Self {
+        Self::with_page_limit(base_url, token, username, web_token, DEFAULT_PAGE_LIMIT)
     }
 
     /// 同 [`AtomGitProvider::new`]，但允许自定义分页大小（测试用）。
@@ -309,10 +297,9 @@ impl AtomGitProvider {
         token: &str,
         username: &str,
         web_token: &str,
-        proxy_url: Option<&str>,
         page_limit: u32,
     ) -> Self {
-        let client = super::build_client(proxy_url);
+        let client = super::build_client();
         Self {
             client,
             api_root: normalize_api_root(base_url),
@@ -444,7 +431,7 @@ impl GitProvider for AtomGitProvider {
                 .unwrap_or_else(|| name.to_string()),
             _ => name.to_string(),
         };
-        // 载荷依据 openapi/atomgit.json「更新仓库设置」：name 必填、private 为布尔、主页为 homepage。
+        // 载荷依据上游 AtomGit OpenAPI「更新仓库设置」（索引见 docs/API.md）：name 必填、private 为布尔、主页为 homepage。
         self.client
             .patch(format!("{}/repos/{owner}/{name}", self.api_root))
             .header(AUTH_HEADER, format!("Bearer {}", self.token))
@@ -666,10 +653,9 @@ mod tests {
         token: &str,
         username: &str,
         web_token: &str,
-        proxy: Option<&str>,
         page_limit: u32,
     ) -> AtomGitProvider {
-        let client = crate::providers::build_client(proxy);
+        let client = crate::providers::build_client();
         AtomGitProvider {
             client,
             api_root: normalize_api_root(base_url),
@@ -721,7 +707,7 @@ mod tests {
             .await;
 
         let provider =
-            AtomGitProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", "", None, 1);
+            AtomGitProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", "", 1);
         let repos = provider.fetch_repos().await.expect("分页拉取应成功");
 
         assert_eq!(repos.len(), 2);
@@ -762,7 +748,7 @@ mod tests {
             .await;
 
         let provider =
-            AtomGitProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", "", None, 1);
+            AtomGitProvider::with_page_limit(&server.url(), "abcdefgh1234", "jetsung", "", 1);
         let repos = provider.fetch_repos().await.expect("分页拉取应成功");
 
         assert_eq!(repos.len(), 2);
@@ -793,7 +779,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         let details = provider
             .get_repo_details("flowanvil", ".github")
             .await
@@ -835,7 +821,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         provider
             .create_repo("jetsung", "demo", true, "源仓库描述")
             .await
@@ -861,7 +847,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         provider
             .create_repo("my-org", "demo", false, "源仓库描述")
             .await
@@ -895,7 +881,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         let repos = provider.fetch_repos().await.expect("拉取应成功");
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].name, "mine");
@@ -922,7 +908,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         assert!(
             provider
                 .repo_exists("jetsung", "present")
@@ -953,7 +939,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         provider
             .delete_repo("jetsung", "demo")
             .await
@@ -973,7 +959,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         let text = provider
             .delete_repo("jetsung", "demo")
             .await
@@ -1118,7 +1104,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_repo_metadata_sends_spec_payload() {
-        // 依据 openapi/atomgit.json：name 必填、private 布尔、主页为 homepage。
+        // 依据上游 AtomGit OpenAPI（索引见 docs/API.md）：name 必填、private 布尔、主页为 homepage。
         let mut server = mockito::Server::new_async().await;
         // 更新前会先取详情拿显示名（载荷 name 是显示名，不是寻址段）。
         let detail = server
@@ -1145,7 +1131,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         provider
             .update_repo_metadata(
                 "jetsung",
@@ -1190,7 +1176,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         provider
             .update_repo_metadata(
                 "flowanvil",
@@ -1247,7 +1233,6 @@ mod tests {
             "abcdefgh1234",
             "jetsung",
             "WEBTOKEN123",
-            None,
             DEFAULT_PAGE_LIMIT,
         );
         provider
@@ -1288,7 +1273,6 @@ mod tests {
             "abcdefgh1234",
             "jetsung",
             "WEBTOKEN123",
-            None,
             DEFAULT_PAGE_LIMIT,
         );
         provider
@@ -1336,7 +1320,6 @@ mod tests {
             "abcdefgh1234",
             "jetsung",
             "WEBTOKEN123",
-            None,
             DEFAULT_PAGE_LIMIT,
         );
         provider
@@ -1362,7 +1345,7 @@ mod tests {
             .create_async()
             .await;
 
-        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "", None);
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
         let mirrors = provider
             .list_push_mirrors("jetsung", "unidns")
             .await
@@ -1396,13 +1379,8 @@ mod tests {
 
     #[test]
     fn debug_never_contains_raw_token() {
-        let provider = AtomGitProvider::new(
-            "https://api.atomgit.com",
-            "abcdefgh1234",
-            "jetsung",
-            "",
-            None,
-        );
+        let provider =
+            AtomGitProvider::new("https://api.atomgit.com", "abcdefgh1234", "jetsung", "");
         assert!(!format!("{provider:?}").contains("abcdefgh1234"));
         assert!(format!("{provider:?}").contains("****1234"));
     }

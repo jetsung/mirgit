@@ -20,7 +20,6 @@ function entry(pt: PlatformView["platform_type"], username: string, teamPrefix =
     username,
     base_url: "https://h.example.com/api",
     web_url: "https://h.example.com",
-    proxy_id: null,
     org_map: [],
     team_prefix: teamPrefix,
     masked_token: "****tk",

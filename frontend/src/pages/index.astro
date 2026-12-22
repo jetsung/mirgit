@@ -1,0 +1,34 @@
+---
+// 入口：根据登录态重定向到 /setup /login /app（与 unidns 同款入口页）。
+---
+
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>MirGit</title>
+  </head>
+  <body>
+    跳转中…
+    <script is:inline>
+      (async () => {
+        try {
+          const res = await fetch("/api/auth/status");
+          const s = await res.json();
+          if (!s.password_set) {
+            location.replace("/setup");
+          } else if (s.authenticated) {
+            location.replace("/app");
+          } else {
+            location.replace("/login");
+          }
+        } catch {
+          location.replace("/login");
+        }
+      })();
+    </script>
+  </body>
+</html>

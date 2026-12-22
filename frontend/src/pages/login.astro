@@ -1,0 +1,64 @@
+---
+import AuthLayout from "../components/AuthLayout.astro";
+---
+
+<AuthLayout title="登录">
+  <div class="auth-page">
+    <form class="auth-card" id="login-form">
+      <h1>登录 MirGit</h1>
+      <p class="auth-hint">请输入管理员口令。</p>
+      <label>
+        口令
+        <input
+          type="password"
+          id="password"
+          name="password"
+          autofocus
+          autocomplete="current-password"
+        />
+      </label>
+      <p class="auth-error" id="auth-error" hidden></p>
+      <button type="submit" id="submit-btn">登录</button>
+    </form>
+  </div>
+  <script>
+    import { authLogin, authStatus } from "../api";
+    import { errText } from "../lib/ui";
+
+    const form = document.getElementById("login-form") as HTMLFormElement;
+    const password = document.getElementById("password") as HTMLInputElement;
+    const errorEl = document.getElementById("auth-error") as HTMLElement;
+    const submitBtn = document.getElementById("submit-btn") as HTMLButtonElement;
+
+    // 已登录 / 尚未设置口令时自动转去对应页面。
+    authStatus()
+      .then((s) => {
+        if (s.authenticated) location.replace("/app");
+        else if (s.needs_setup) location.replace("/setup");
+      })
+      .catch(() => {});
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorEl.hidden = true;
+      const pw = password.value;
+      if (!pw.trim()) {
+        errorEl.hidden = false;
+        errorEl.textContent = "请输入口令";
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = "提交中…";
+      try {
+        await authLogin(pw);
+        location.replace("/app");
+      } catch (err) {
+        errorEl.hidden = false;
+        errorEl.textContent = errText(err);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "登录";
+      }
+    });
+  </script>
+</AuthLayout>

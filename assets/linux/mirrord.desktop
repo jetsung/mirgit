@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=mirrord
-Exec=mirrord
-Icon=mirrord
-StartupWMClass=mirrord
-Terminal=false
-Categories=Utility;
-Comment=Git multi-platform repository pure API manager
