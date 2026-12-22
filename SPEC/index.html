@@ -822,17 +822,32 @@
 </ul>
 <h2 id="2">2. 配置存储<a class="headerlink" href="#2" title="Permanent link">&para;</a></h2>
 <ul>
-<li>载体：<strong>SQLite</strong>（数据目录下的应用数据库，见部署说明）；平台条目、全局设置、
-  管理员口令哈希与仓库缓存全部落库，不读写本地 JSON 配置文件。</li>
+<li>载体：<strong>数据库</strong>（默认 SQLite <code>&lt;data_dir&gt;/mirgit.db</code>；可通过 <code>database_url</code> /
+  <code>MIRGIT_DATABASE_URL</code>（兼容通用别名 <code>DATABASE_URL</code>，<code>MIRGIT_</code> 优先）使用
+  PostgreSQL 或 MySQL，URL 形如 <code>postgres://…</code>、<code>mysql://…</code>、<code>sqlite://&lt;路径&gt;?mode=rwc</code>）；
+  平台条目、全局设置与
+  管理员口令哈希落库，不读写本地 JSON 配置文件；仓库缓存见 §3。</li>
+<li>各后端维护各自的迁移脚本（<code>sqlite</code> / <code>postgres</code> / <code>mysql</code> 目录）；启动时按后端执行迁移。</li>
 <li>平台条目结构见 §4；全局设置（如 <code>request_timeout_secs</code>）以键值形式存放。</li>
 <li><strong>向后兼容</strong>：新增字段必须容许缺失（缺省值）；未知键忽略。</li>
 </ul>
 <h2 id="3">3. 仓库缓存<a class="headerlink" href="#3" title="Permanent link">&para;</a></h2>
 <ul>
-<li>载体：SQLite <code>repo_cache</code> 表，按 <code>platform_id</code> 每平台一行，值为仓库摘要 JSON 数组。</li>
-<li>每平台一份快照；<strong>刷新成功后</strong>覆写；拉取失败不写。</li>
-<li>启动时全量加载；切换平台立即显示该平台缓存。</li>
-<li>删除平台时删除其缓存行。</li>
+<li>主数据：数据库 <code>repo_cache</code> 表（按 <code>platform_id</code> 每平台一行，值为仓库摘要 JSON 数组），
+  未配置任何缓存服务时仅使用该表，无需额外组件。</li>
+<li>可选同步缓存：通过 <code>cache_url</code> / <code>MIRGIT_CACHE_URL</code>（兼容通用别名 <code>REDIS_URL</code>，
+  <code>MIRGIT_</code> 优先）配置 Redis / Valkey（URL 支持 <code>redis://</code>、<code>rediss://</code>、<code>valkey://</code>、
+  <code>valkeys://</code>，Valkey scheme 归一化为 Redis 协议）后，全部平台缓存同步存于
+  Hash <code>mirgit:repo_cache</code>（field = <code>platform_id</code>，value = 仓库摘要 JSON）。</li>
+<li>写路径顺序：<strong>先写数据库（入库）→ 再同步更新 Redis / Valkey（HSET / HDEL）→
+  再向前端推送数据</strong>；Redis 写失败仅告警、不回滚已入库数据；数据库写失败则上抛
+  （删除仓库场景回滚内存）。</li>
+<li>进程内 <code>repos_cache</code> 始终是全量读热缓存：启动时从数据库全量加载（真源），
+  配置 Redis / Valkey 时用数据库内容原子回填（<code>DEL</code> + <code>HSET</code> 事务，清除陈旧字段）；
+  切换平台立即显示。</li>
+<li>每平台一份快照；<strong>刷新成功 / 仓库详情更新 / 仓库删除 / 镜像列表更新后</strong>覆写；拉取失败不写。</li>
+<li>删除平台时数据库缓存行与 Redis / Valkey 字段一并删除；已配置缓存服务但启动时
+  连接失败则启动报错（不静默降级）。</li>
 </ul>
 <h2 id="4">4. 平台支持<a class="headerlink" href="#4" title="Permanent link">&para;</a></h2>
 <p>应用抽象统一的能力集，每个平台一份实现：</p>
@@ -1030,7 +1045,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   <strong>滚动区内没有常显的「添加平台」按钮</strong>——添加入口统一在左下角设置菜单（见 §6.7）。</li>
 <li><strong>信息字段名强调</strong>：「站点：」「API：」「Token：」三个字段名使用加粗样式（<code>strong</code>），值保持弱化次要样式，长 URL 支持换行。</li>
 <li><strong>底部（左下角）固定按钮区</strong>：仅保留「设置」入口（三横图标，无文字），固定在左下角不随列表滚动；
-  点击后在原位浮出菜单（见 §6.7）；「添加平台」已移入该菜单。</li>
+  点击后在原位浮出菜单（见 §6.7）；「添加平台」「退出登录」均已移入该菜单。</li>
 <li>侧栏宽度可拖动调整：<strong>最小 200、最大不超过主窗体宽度的 &#8531;</strong>（保证仓库列表区始终有足大行宽）。</li>
 <li><strong>平台列表支持拖拽排序</strong>：长按左键拖动某平台条目到目标位置后松开即切换顺序
   （拖动中条目半透明、悬停目标上缘显示插入位置指示线；拖到自身不产生任何动作）；
@@ -1218,12 +1233,13 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <ul>
 <li><strong>设置入口</strong>：左侧栏左下角固定一枚<strong>三横（汉堡）图标</strong>按钮——<strong>不再显示「设置」二字</strong>，
   图标以水平线绘制（不依赖字体是否含该字符），悬停提示「设置」；按钮尺寸固定，不随状态变化。</li>
-<li><strong>浮出菜单（非模态、无遮罩）</strong>：点击图标在其<strong>正上方</strong>浮出纵向列表「添加平台」「全局设置」
+<li><strong>浮出菜单（非模态、无遮罩）</strong>：点击图标在其<strong>正上方</strong>浮出纵向列表「添加平台」「全局设置」「退出登录」
   （入口固定于视口左下角，菜单必须<strong>向上弹出</strong>，向下弹出会整体落在视口外而不可见），
   形态与常见软件的左下角菜单一致：</li>
 <li><strong>没有半透明 backdrop</strong>，主界面在菜单打开期间仍可正常看到；</li>
 <li>再次点击图标即收起（开/合切换）；点击菜单<strong>外部</strong>任意处或按 Esc 也收起；</li>
-<li>点击菜单项时<strong>菜单先收起</strong>，随后打开对应窗体（添加平台 / 全局设置），不保留菜单；</li>
+<li>点击菜单项时<strong>菜单先收起</strong>，随后打开对应窗体（添加平台 / 全局设置）或调用登出
+    （<code>POST /api/auth/logout</code> 清除服务端会话并跳转 <code>/login</code>，无二次确认），不保留菜单；</li>
 <li>菜单不再有独立的「关闭」条目（收起经上述任一方式完成）；</li>
 <li>菜单的开合状态是<strong>唯一来源</strong>（由 UI 框架的弹出层自身记忆持有），应用侧不再另设布尔字段。</li>
 <li><strong>底部信息栏</strong>：主内容区底部（仓库表下方）居中展示一行信息（参考 unidns）：
@@ -1335,7 +1351,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   服务端 <code>/api/open-in-browser</code> 只校验并回传目标 URL，<strong>零子进程</strong>；UI 里所有
   「访问 / 前往设置页」类跳转都必须经它，<strong>不得改用富文本超链接等由界面框架自行唤起浏览器的通道</strong>
   （约束的抓手是前端跳转函数，不是文案）。</li>
-<li>配置文件落盘使用私有权限（0600）。</li>
+<li>配置文件落盘使用私有权限（0600）；使用 SQLite 时数据库文件位于数据目录，同样应限制访问权限。</li>
 <li><strong>忘记口令的运维通道</strong>：<code>reset-password</code> 子命令连接配置指向的数据库，交互式输入新口令
   （符合口令策略）后覆盖口令哈希，<strong>不校验旧口令</strong>；执行前应停止服务以避免写冲突，
   完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。</li>

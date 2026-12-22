@@ -725,14 +725,17 @@
 
 
 <h1 id="_1">快速开始<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h1>
-<p>MirGit 单二进制即可运行：编译期前端已嵌入，运行只依赖可执行文件与 SQLite
-数据目录。以下按「编译启动 → 首次登录 → 添加平台」三步走通。</p>
+<p>MirGit 单二进制即可运行：编译期前端已嵌入，运行只依赖可执行文件与数据库
+（默认内嵌 SQLite 数据目录，也可通过 <code>MIRGIT_DATABASE_URL</code>（兼容 <code>DATABASE_URL</code>，
+前者优先）连接 PostgreSQL / MySQL）。
+以下按「编译启动 → 首次登录 → 添加平台」三步走通。</p>
 <h2 id="_2">前置要求<a class="headerlink" href="#_2" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Rust stable（1.85+，edition 2024）</li>
+<li>Rust stable（1.95+，edition 2024）</li>
 <li>Node.js（构建前端；CI 使用 Node 24，包管理器为 npm）</li>
 <li>首次编译需要构建前端产物（rust-embed 编译期嵌入 <code>frontend/dist</code>）</li>
 <li>可选：<a href="https://just.systems">just</a> 任务运行器（命令见 <code>justfile</code>）</li>
+<li>可选：PostgreSQL / MySQL 服务（默认使用内嵌 SQLite，无需额外安装）</li>
 </ul>
 <h2 id="_3">编译与启动<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h2>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:4"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><input id="__tabbed_1_4" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">从源码编译</label><label for="__tabbed_1_2">使用 just（推荐）</label><label for="__tabbed_1_3">Docker（官方镜像，推荐）</label><label for="__tabbed_1_4">Docker（源码构建）</label></div>
@@ -790,6 +793,23 @@
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span>--name<span class="w"> </span>mirgit<span class="w"> </span>-p<span class="w"> </span><span class="m">18686</span>:18686<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">pwd</span><span class="k">)</span><span class="s2">/data:/app/data"</span><span class="w"> </span>--restart<span class="w"> </span>unless-stopped<span class="w"> </span>mirgit:dev
 </span></code></pre></div>
+<p>数据库默认 SQLite；<code>docker/compose.yaml</code> 还提供 PostgreSQL / MySQL 示例服务
+（compose profiles，默认不启动）。通过 <code>MIRGIT_DATABASE_URL</code> 环境变量按 URL
+scheme 切换（未设置/为空时默认 SQLite）：</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># PostgreSQL 示例</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> </span>docker/compose.yaml<span class="w"> </span>--profile<span class="w"> </span>postgres<span class="w"> </span>up<span class="w"> </span>-d<span class="w"> </span>postgres
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="nv">MIRGIT_DATABASE_URL</span><span class="o">=</span><span class="s1">'postgres://mirgit:mirgit@postgres:5432/mirgit'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> </span>docker/compose.yaml<span class="w"> </span>--profile<span class="w"> </span>postgres<span class="w"> </span>up<span class="w"> </span>-d
+</span></code></pre></div>
+<p>仓库列表缓存以数据库 <code>repo_cache</code> 表为主（刷新时先入库再同步缓存）；
+<code>docker/compose.yaml</code> 另提供 Valkey 示例服务（profile <code>valkey</code>，默认不启动），
+通过 <code>MIRGIT_CACHE_URL</code>（兼容 <code>REDIS_URL</code>，前者优先）启用同步缓存：</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> </span>docker/compose.yaml<span class="w"> </span>--profile<span class="w"> </span>valkey<span class="w"> </span>up<span class="w"> </span>-d<span class="w"> </span>valkey
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="nv">MIRGIT_CACHE_URL</span><span class="o">=</span><span class="s1">'redis://valkey:6379/0'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> </span>docker/compose.yaml<span class="w"> </span>--profile<span class="w"> </span>valkey<span class="w"> </span>up<span class="w"> </span>-d
+</span></code></pre></div>
+<p>完整示例（含 MySQL）见 <a href="../03-configuration/#postgresql-mysql">配置参考 · 使用 PostgreSQL / MySQL</a>；
+缓存后端说明见 <a href="../03-configuration/#cache-backend">配置参考 · 仓库缓存后端</a>。</p>
 </div>
 </div>
 </div>
@@ -797,11 +817,11 @@
 非 root 运行时（自带 ca-certificates，出站 HTTPS 直连）。</p>
 <p>启动后访问 <code>http://127.0.0.1:18686</code>，首次会跳转到 <code>/setup</code> 设置管理员口令。</p>
 <h2 id="_4">命令行用法<a class="headerlink" href="#_4" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>mirgit<span class="w">                 </span><span class="c1"># 不带子命令：加载配置并启动 Web 服务</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>mirgit<span class="w"> </span>init<span class="w">            </span><span class="c1"># 生成示例配置文件 config.toml</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>mirgit<span class="w"> </span>reset-password<span class="w">  </span><span class="c1"># 强制重置管理员口令</span>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>mirgit<span class="w"> </span>version<span class="w">         </span><span class="c1"># 打印版本号</span>
-</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>mirgit<span class="w"> </span><span class="nb">help</span><span class="w">            </span><span class="c1"># 打印帮助</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>mirgit<span class="w">                 </span><span class="c1"># 不带子命令：加载配置并启动 Web 服务</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>mirgit<span class="w"> </span>init<span class="w">            </span><span class="c1"># 生成示例配置文件 config.toml</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>mirgit<span class="w"> </span>reset-password<span class="w">  </span><span class="c1"># 强制重置管理员口令</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>mirgit<span class="w"> </span>version<span class="w">         </span><span class="c1"># 打印版本号</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>mirgit<span class="w"> </span><span class="nb">help</span><span class="w">            </span><span class="c1"># 打印帮助</span>
 </span></code></pre></div>
 <ul>
 <li><code>init</code> 的目标路径与启动时读取的配置路径同源：默认当前目录的 <code>config.toml</code>，
@@ -814,7 +834,7 @@
   该命令独立于 Web 服务运行，执行前应先停止服务以避免写冲突；完成后重启服务
   即可用新口令登录。此操作不影响平台条目与已保存的令牌。
   容器部署时可执行：</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>mirgit<span class="w"> </span>mirgit<span class="w"> </span>reset-password
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>mirgit<span class="w"> </span>mirgit<span class="w"> </span>reset-password
 </span></code></pre></div>
 </li>
 <li>
@@ -825,11 +845,14 @@
 </ul>
 <h2 id="_5">首次启动引导<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
 <ol>
-<li>启动时自动创建数据目录并执行 SQLite 迁移，库文件为 <code>&lt;data_dir&gt;/mirgit.db</code>。</li>
+<li>默认启动时自动创建数据目录并执行 SQLite 迁移，库文件为 <code>&lt;data_dir&gt;/mirgit.db</code>；
+   配置 <code>database_url</code> / <code>MIRGIT_DATABASE_URL</code>（兼容 <code>DATABASE_URL</code>）后改用
+   PostgreSQL / MySQL，启动时自动建表。仓库列表缓存始终写入数据库 <code>repo_cache</code> 表，
+   配置 <code>cache_url</code> / <code>MIRGIT_CACHE_URL</code>（兼容 <code>REDIS_URL</code>）后额外同步到 Redis / Valkey。</li>
 <li>打开首页按登录态重定向：尚未设置口令进入 <code>/setup</code>，否则进入 <code>/login</code>。
    也可在首次启动前用环境变量 <code>MIRGIT_ADMIN_PASSWORD</code> 或 <code>config.toml</code> 的
    <code>admin_password</code> 预置口令（仅首次生效）。</li>
-<li>管理员口令至少 6 个字符，经 argon2id 哈希后存入 SQLite；会话有效期为 24 小时
+<li>管理员口令至少 6 个字符，经 argon2id 哈希后存入数据库；会话有效期为 24 小时
    不活动过期，服务重启后需重新登录。忘记口令时使用 <code>mirgit reset-password</code>
    子命令重置（见上文「命令行用法」）。</li>
 </ol>
@@ -858,7 +881,8 @@
   脚本/样式/图标等带内容指纹的静态资源缓存优先；<code>/api/</code> 请求始终直连后端。</li>
 </ul>
 <h2 id="_7">数据备份<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h2>
-<p>需要备份的是数据目录（默认 <code>./data/</code>）：</p>
+<p>默认 SQLite 模式下需要备份的是数据目录（默认 <code>./data/</code>）；使用 PostgreSQL / MySQL 时
+备份对应数据库即可。</p>
 <table>
 <thead>
 <tr>
@@ -878,7 +902,7 @@
 </tbody>
 </table>
 <p>数据库中的平台令牌为明文存储，请限制数据目录与数据库文件的访问权限。
-热备份建议用 <code>sqlite3 mirgit.db ".backup backup.db"</code>。</p>
+SQLite 热备份建议用 <code>sqlite3 mirgit.db ".backup backup.db"</code>；外部数据库使用各自备份工具。</p>
 
 
 

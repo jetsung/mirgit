@@ -405,10 +405,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#migrations0001_initsql" class="md-nav__link">
+  <a href="#migrationssqlitepostgresmysql" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        数据模型（migrations/0001_init.sql）
+        数据模型（migrations/{sqlite,postgres,mysql}/）
       </span>
     </span>
   </a>
@@ -697,10 +697,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#migrations0001_initsql" class="md-nav__link">
+  <a href="#migrationssqlitepostgresmysql" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        数据模型（migrations/0001_init.sql）
+        数据模型（migrations/{sqlite,postgres,mysql}/）
       </span>
     </span>
   </a>
@@ -747,7 +747,7 @@
 
 
 <h1 id="_1">架构设计<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h1>
-<p>MirGit 是单二进制 Rust 应用：axum Web 服务 + SQLite 存储 + Astro 多页静态前端
+<p>MirGit 是单二进制 Rust 应用：axum Web 服务 + 数据库存储（SQLite / PostgreSQL / MySQL）+ Astro 多页静态前端
 （rust-embed 编译期嵌入）。服务端<strong>零子进程</strong>，所有平台操作经 <code>tokio::spawn</code>
 异步任务执行，结果经 SSE 事件回推浏览器。</p>
 <h2 id="_2">总体结构<a class="headerlink" href="#_2" title="Permanent link">&para;</a></h2>
@@ -756,7 +756,7 @@
     U --&gt;|/api/* REST + SSE| API[axum Web 层&lt;br&gt;会话鉴权]
     API --&gt; CMDS[命令层 commands.rs&lt;br&gt;纯函数 + DTO]
     API --&gt; TASKS[tokio 异步任务&lt;br&gt;tasks.rs]
-    API --&gt; DB[(SQLite&lt;br&gt;mirgit.db)]
+    API --&gt; DB[(SQLite / PostgreSQL / MySQL)]
     TASKS --&gt; P[平台适配器&lt;br&gt;GitProvider trait]
     TASKS --&gt;|事件广播| HUB[EventHub&lt;br&gt;broadcast]
     HUB --&gt;|GET /api/events| U
@@ -782,7 +782,11 @@
 </tr>
 <tr>
 <td><code>db.rs</code></td>
-<td>SQLite 连接池（迁移、外键）与 <code>platforms</code> / <code>settings</code> / <code>auth</code> / <code>repo_cache</code> 存取</td>
+<td>sqlx <code>Any</code> 连接池（SQLite / PostgreSQL / MySQL）：按后端执行迁移与 <code>platforms</code> / <code>settings</code> / <code>auth</code> / <code>repo_cache</code> 存取；PostgreSQL 占位符改写与 MySQL 方言分支</td>
+</tr>
+<tr>
+<td><code>repo_cache.rs</code></td>
+<td>仓库列表缓存 <code>RepoCache</code>：数据库 <code>repo_cache</code> 表为主数据；配置 Redis / Valkey 时写库后同步 Hash <code>mirgit:repo_cache</code>（<code>HSET</code> / <code>HDEL</code>，连接管理器自动重连），启动从数据库加载并原子回填（<code>DEL</code> + <code>HSET</code> 事务）</td>
 </tr>
 <tr>
 <td><code>models.rs</code></td>
@@ -923,7 +927,7 @@
 <li><strong>已有镜像认领</strong>：<code>mirror_owned_by_platform</code> 仅比对镜像 URL 主机与平台 git 主机
   （忽略 <code>user:token@</code> 凭据段），路径改过也能回填实际路径并提供移除。</li>
 </ul>
-<h2 id="migrations0001_initsql">数据模型（migrations/0001_init.sql）<a class="headerlink" href="#migrations0001_initsql" title="Permanent link">&para;</a></h2>
+<h2 id="migrationssqlitepostgresmysql">数据模型（migrations/{sqlite,postgres,mysql}/）<a class="headerlink" href="#migrationssqlitepostgresmysql" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
@@ -946,10 +950,17 @@
 </tr>
 <tr>
 <td><code>repo_cache</code></td>
-<td>按 <code>platform_id</code> 存仓库摘要 JSON 数组（刷新成功后覆写）</td>
+<td>按 <code>platform_id</code> 存仓库摘要 JSON 数组（刷新成功后覆写）；配置 Redis / Valkey 后同步一份到 Hash <code>mirgit:repo_cache</code>（数据库仍为主数据）</td>
 </tr>
 </tbody>
 </table>
+<ul>
+<li>三个后端目录各有 <code>0001_init.sql</code>；SQLite 文件保持既有内容不变（checksum 校验兼容老库），
+  PostgreSQL / MySQL 使用各自适配的 DDL（主键 <code>VARCHAR</code>、<code>sort_order BIGINT</code>、大文本 <code>LONGTEXT</code> 等）。</li>
+<li>平台按 <code>sort_order ASC, id ASC</code> 稳定排序。</li>
+<li>运行期 SQL 模板统一 <code>?</code> 占位符（SQLite / MySQL 原生），PostgreSQL 由 <code>DbPool::adapt_sql</code>
+  改写为 <code>$1..$n</code>；upsert 按后端分别使用 <code>ON CONFLICT</code> / <code>ON DUPLICATE KEY UPDATE</code>。</li>
+</ul>
 <h2 id="frontend">前端（frontend/）<a class="headerlink" href="#frontend" title="Permanent link">&para;</a></h2>
 <p>纯 Astro 多页 + 原生 TypeScript（无 React 运行时）：</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>frontend/src/

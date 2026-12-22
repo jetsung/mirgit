@@ -723,7 +723,7 @@
 
 
 <h1 id="_1">本地开发<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h1>
-<p>工具链：Rust stable（1.85+，edition 2024）、Node.js 24 与 npm、<a href="https://just.systems">just</a>，
+<p>工具链：Rust stable（1.95+，edition 2024）、Node.js 24 与 npm、<a href="https://just.systems">just</a>，
 文档站点需要 Python 的 <code>zensical</code>（<code>pip install zensical</code>；可选用
 <a href="https://mise.jdx.dev">mise</a> 管理版本）。</p>
 <h2 id="justfile">常用命令（justfile）<a class="headerlink" href="#justfile" title="Permanent link">&para;</a></h2>
@@ -737,7 +737,7 @@
 <tbody>
 <tr>
 <td><code>just backend</code></td>
-<td>启动后端（默认 <code>0.0.0.0:18686</code>，数据目录 <code>./data</code>）</td>
+<td>启动后端（默认 <code>0.0.0.0:18686</code>，数据目录 <code>./data</code>，SQLite；可设 <code>MIRGIT_DATABASE_URL</code> 切外部库、<code>MIRGIT_CACHE_URL</code> 切 Redis/Valkey 缓存）</td>
 </tr>
 <tr>
 <td><code>just frontend</code></td>
@@ -798,10 +798,24 @@
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w">          </span><span class="c1"># 仅后端（mockito 模拟各平台 HTTP；无需真实令牌）</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>npm<span class="w"> </span>--prefix<span class="w"> </span>frontend<span class="w"> </span>run<span class="w"> </span><span class="nb">test</span><span class="w">     </span><span class="c1"># 仅前端 vitest（纯函数与契约测试）</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>npm<span class="w"> </span>--prefix<span class="w"> </span>frontend<span class="w"> </span>run<span class="w"> </span>build<span class="w">    </span><span class="c1"># astro build 产物验证</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="c1"># 可选：对真实 PostgreSQL / MySQL 跑同一组迁移幂等与 CRUD 测试</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="c1"># （未设置环境变量时自动跳过；仅指向专用测试库，会清空 platforms 等表）</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="nv">MIRGIT_TEST_DATABASE_URL</span><span class="o">=</span><span class="s1">'postgres://mirgit:mirgit@127.0.0.1:5432/mirgit_test'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>external_database_roundtrips_when_configured<span class="w"> </span>--<span class="w"> </span>--nocapture
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="c1"># 可选：对真实 Redis / Valkey 跑仓库缓存测试（入库 + Redis 同步 + 启动回填）</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="c1"># （未设置环境变量时自动跳过；仅指向专用测试实例，会清空其 mirgit:repo_cache 键）</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="nv">MIRGIT_TEST_CACHE_URL</span><span class="o">=</span><span class="s1">'redis://127.0.0.1:6379/0'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>redis_roundtrip_when_configured<span class="w"> </span>--<span class="w"> </span>--nocapture
 </span></code></pre></div>
 <ul>
 <li>后端测试以 mockito 验证各 provider 的请求形态、鉴权头、载荷与错误透传；
   不包含需要真实凭据的线上调用。</li>
+<li>数据库单测默认使用临时 SQLite 文件；<code>external_database_roundtrips_when_configured</code>
+  在设置 <code>MIRGIT_TEST_DATABASE_URL</code> 时对 PostgreSQL / MySQL 执行同样的迁移与 CRUD 验证；
+  <code>redis_roundtrip_when_configured</code> 在设置 <code>MIRGIT_TEST_CACHE_URL</code> 时验证 Redis / Valkey
+  场景：先入库再同步、启动加载以数据库为准并回填清除陈旧字段、删除同时清理两边。</li>
 <li>浏览器端到端操作由用户自行验证（界面加载的是真实平台令牌，自动化点击有误删
   远端仓库的风险）。</li>
 </ul>
