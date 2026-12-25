@@ -7,6 +7,8 @@ import * as api from "../api";
 import type { GlobalSettings } from "../api";
 import {
   PLATFORM_TYPE_DISPLAY,
+  type McpStatus,
+  type McpTokenSource,
   type OfficialUrls,
   type PlatformDraft,
   type PlatformType,
@@ -270,12 +272,20 @@ export function openPlatformDeleteConfirm(opts: {
 
 // ---------- 全局设置 ----------
 
+/** MCP 令牌来源的中文说明（与后端 TokenSource::as_str 对应）。 */
+const MCP_SOURCE_LABEL: Record<McpTokenSource, string> = {
+  env: "环境变量 MIRGIT_MCP_TOKEN",
+  config: "配置文件 mcp_token",
+  settings: "设置页生成的令牌",
+  none: "未配置",
+};
+
 export function openGlobalSettingsDialog(opts: {
   onSaved?: (settings: GlobalSettings) => void;
   /** 读取失败等错误经 toast 呈现（由调用方统一）。 */
   onError?: (message: string) => void;
 }): void {
-  const modal = createModal({ title: "全局设置", width: 380 });
+  const modal = createModal({ title: "全局设置", width: 440 });
   modal.body.innerHTML = `
     <div class="global-settings">
       <label class="gs-field">
@@ -286,6 +296,36 @@ export function openGlobalSettingsDialog(opts: {
         所有平台 API 请求共用该超时（默认 30 秒，范围 1–600）。
         保存后立即生效；过短可能导致大仓库列表拉取失败。
       </p>
+
+      <div class="gs-section">
+        <p class="gs-section-title">MCP 服务</p>
+        <div class="gs-mcp-row">
+          <span class="gs-mcp-label">端点</span>
+          <code class="gs-mcp-value" data-mcp="endpoint"></code>
+        </div>
+        <div class="gs-mcp-row">
+          <span class="gs-mcp-label">状态</span>
+          <span class="gs-mcp-status" data-mcp="status">读取中…</span>
+        </div>
+        <p class="gs-mcp-note" data-mcp="source-note" style="display:none"></p>
+        <div class="gs-mcp-token" data-mcp="token-box" style="display:none">
+          <input type="text" readonly data-mcp="token-input" aria-label="MCP 明文令牌" />
+          <button type="button" data-act="copy-token">复制</button>
+        </div>
+        <p class="gs-mcp-note" data-mcp="token-note" style="display:none">
+          明文令牌仅显示这一次，关闭弹窗后不再可见，请立即复制保存。
+        </p>
+        <div class="gs-mcp-actions">
+          <button type="button" data-act="gen-token">生成令牌</button>
+          <button type="button" data-act="del-token">停用</button>
+        </div>
+        <p class="gs-mcp-note">
+          客户端以 HTTP 方式连接：<code>Authorization: Bearer &lt;令牌&gt;</code>。
+          来源优先级：环境变量 MIRGIT_MCP_TOKEN &gt; 配置文件 mcp_token &gt; 设置页生成的令牌。
+        </p>
+        <div class="gs-mcp-error" data-mcp="error" style="display:none"></div>
+      </div>
+
       <div class="gs-error" style="display:none"></div>
       <div class="confirm-actions">
         <button type="button" data-act="save">保存</button>
@@ -336,6 +376,128 @@ export function openGlobalSettingsDialog(opts: {
       saveBtn.disabled = false;
     }
   });
+
+  // ----- MCP 服务区块：令牌状态、生成/重置/停用与一次性明文复制 -----
+
+  const mcpEndpointEl = modal.body.querySelector<HTMLElement>('[data-mcp="endpoint"]')!;
+  const mcpStatusEl = modal.body.querySelector<HTMLElement>('[data-mcp="status"]')!;
+  const mcpSourceNoteEl = modal.body.querySelector<HTMLElement>('[data-mcp="source-note"]')!;
+  const mcpTokenBox = modal.body.querySelector<HTMLElement>('[data-mcp="token-box"]')!;
+  const mcpTokenInput = modal.body.querySelector<HTMLInputElement>('[data-mcp="token-input"]')!;
+  const mcpTokenNote = modal.body.querySelector<HTMLElement>('[data-mcp="token-note"]')!;
+  const mcpErrEl = modal.body.querySelector<HTMLElement>('[data-mcp="error"]')!;
+  const genBtn = modal.body.querySelector<HTMLButtonElement>('[data-act="gen-token"]')!;
+  const delBtn = modal.body.querySelector<HTMLButtonElement>('[data-act="del-token"]')!;
+  const copyBtn = modal.body.querySelector<HTMLButtonElement>('[data-act="copy-token"]')!;
+
+  mcpEndpointEl.textContent = `${window.location.origin}/mcp`;
+
+  let mcpBusy = false;
+  let mcpPlainToken: string | null = null;
+
+  const showMcpErr = (msg: string) => {
+    mcpErrEl.style.display = "";
+    mcpErrEl.textContent = `⚠ ${msg}`;
+  };
+  const clearMcpErr = () => {
+    mcpErrEl.style.display = "none";
+  };
+  const clearPlainToken = () => {
+    mcpPlainToken = null;
+    mcpTokenInput.value = "";
+    mcpTokenBox.style.display = "none";
+    mcpTokenNote.style.display = "none";
+    copyBtn.textContent = "复制";
+  };
+  const renderMcp = (status: McpStatus) => {
+    mcpStatusEl.classList.toggle("enabled", status.enabled);
+    mcpStatusEl.classList.toggle("disabled", !status.enabled);
+    if (status.enabled) {
+      mcpStatusEl.textContent = `已启用 · 来源：${MCP_SOURCE_LABEL[status.source]} · 令牌 ${status.masked_token}`;
+    } else {
+      mcpStatusEl.textContent = "未启用（尚未配置访问令牌）";
+    }
+    if (status.source === "env" || status.source === "config") {
+      mcpSourceNoteEl.textContent = `当前由${MCP_SOURCE_LABEL[status.source]}提供令牌；生成或停用设置页令牌不会改变实际生效来源。`;
+      mcpSourceNoteEl.style.display = "";
+    } else {
+      mcpSourceNoteEl.style.display = "none";
+    }
+    genBtn.textContent = status.source === "settings" ? "重置令牌" : "生成令牌";
+  };
+  const refreshMcp = async () => {
+    try {
+      renderMcp(await api.getMcpSettings());
+    } catch (e) {
+      mcpStatusEl.classList.remove("enabled");
+      mcpStatusEl.classList.add("disabled");
+      mcpStatusEl.textContent = `读取失败：${errText(e)}`;
+    }
+  };
+  void refreshMcp();
+
+  genBtn.addEventListener("click", async () => {
+    if (mcpBusy) return;
+    mcpBusy = true;
+    genBtn.disabled = true;
+    delBtn.disabled = true;
+    clearMcpErr();
+    try {
+      const generated = await api.generateMcpToken();
+      mcpPlainToken = generated.token;
+      mcpTokenInput.value = generated.token;
+      mcpTokenBox.style.display = "";
+      mcpTokenNote.style.display = "";
+      copyBtn.textContent = "复制";
+      // 重新读取生效状态（环境变量/配置文件来源优先时仍报告原来源）。
+      const status = await api.getMcpSettings().catch(() => null);
+      renderMcp(
+        status ?? {
+          enabled: true,
+          source: generated.source,
+          masked_token: generated.masked_token,
+        },
+      );
+    } catch (e) {
+      showMcpErr(errText(e));
+    } finally {
+      mcpBusy = false;
+      genBtn.disabled = false;
+      delBtn.disabled = false;
+    }
+  });
+
+  delBtn.addEventListener("click", async () => {
+    if (mcpBusy) return;
+    mcpBusy = true;
+    genBtn.disabled = true;
+    delBtn.disabled = true;
+    clearMcpErr();
+    try {
+      await api.deleteMcpToken();
+      clearPlainToken();
+      await refreshMcp();
+    } catch (e) {
+      showMcpErr(errText(e));
+    } finally {
+      mcpBusy = false;
+      genBtn.disabled = false;
+      delBtn.disabled = false;
+    }
+  });
+
+  copyBtn.addEventListener("click", async () => {
+    if (!mcpPlainToken) return;
+    try {
+      await navigator.clipboard.writeText(mcpPlainToken);
+      copyBtn.textContent = "已复制";
+    } catch {
+      copyBtn.textContent = "复制失败，请手动复制";
+      mcpTokenInput.focus();
+      mcpTokenInput.select();
+    }
+  });
+
   modal.body.querySelector<HTMLButtonElement>('[data-act="cancel"]')!.addEventListener("click", () => modal.close());
 }
 

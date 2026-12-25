@@ -32,3 +32,87 @@
   color: var(--danger, #c83c14);
   font-size: 13px;
 }
+
+/* ----- MCP 服务区块 ----- */
+
+.gs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #d8dbe2);
+}
+
+.gs-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.gs-mcp-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.gs-mcp-label {
+  color: var(--fg-weak, #8a90a0);
+  flex: none;
+}
+
+.gs-mcp-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  background: var(--bg-soft, #f3f4f7);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.gs-mcp-status {
+  font-size: 13px;
+}
+
+.gs-mcp-status.enabled {
+  color: var(--success, #1f8b4c);
+}
+
+.gs-mcp-status.disabled {
+  color: var(--fg-weak, #8a90a0);
+}
+
+.gs-mcp-note {
+  margin: 0;
+  color: var(--fg-weak, #8a90a0);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.gs-mcp-token {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.gs-mcp-token input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border, #d8dbe2);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.gs-mcp-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gs-mcp-error {
+  color: var(--danger, #c83c14);
+  font-size: 13px;
+}

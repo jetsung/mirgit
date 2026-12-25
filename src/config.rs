@@ -1,6 +1,6 @@
 //! Web 服务运行配置：`config.toml` + 环境变量（MIRGIT_LISTEN / MIRGIT_DATA_DIR /
 //! MIRGIT_DATABASE_URL（兼容 `DATABASE_URL`，前者优先）/ MIRGIT_CACHE_URL（兼容
-//! `REDIS_URL`，前者优先）/ MIRGIT_ADMIN_PASSWORD）。
+//! `REDIS_URL`，前者优先）/ MIRGIT_ADMIN_PASSWORD / MIRGIT_MCP_TOKEN）。
 //! 业务数据在数据库（`db.rs`：默认 SQLite，可选 PostgreSQL / MySQL）；仓库列表缓存
 //! 以数据库 `repo_cache` 表为主数据，配置缓存 URL 时额外同步到 Redis / Valkey（`repo_cache.rs`）。
 
@@ -24,6 +24,12 @@ pub struct ServerConfig {
     pub cache_url: Option<String>,
     /// 预置管理员口令（仅首次设置口令时生效）。
     pub admin_password: Option<String>,
+    /// MCP 访问令牌（`None` = 由数据库设置提供或 MCP 关闭；优先级高于数据库设置）。
+    pub mcp_token: Option<String>,
+    /// 环境变量 `MIRGIT_MCP_TOKEN` 提供的 MCP 令牌（保留原始来源，供设置页展示与优先级解析）。
+    pub mcp_token_env: Option<String>,
+    /// 配置文件 `mcp_token` 提供的 MCP 令牌（保留原始来源，供设置页展示与优先级解析）。
+    pub mcp_token_file: Option<String>,
 }
 
 /// 服务配置文件路径：取 `MIRGIT_CONFIG`，未设置时默认当前目录下 `config.toml`。
@@ -40,6 +46,7 @@ struct ServerFileConfig {
     database_url: Option<String>,
     cache_url: Option<String>,
     admin_password: Option<String>,
+    mcp_token: Option<String>,
 }
 
 impl ServerConfig {
@@ -65,7 +72,11 @@ impl ServerConfig {
             database_url: file.database_url.filter(|s| !s.trim().is_empty()),
             cache_url: file.cache_url.filter(|s| !s.trim().is_empty()),
             admin_password: file.admin_password.filter(|s| !s.trim().is_empty()),
+            mcp_token: file.mcp_token.filter(|s| !s.trim().is_empty()),
+            mcp_token_env: None,
+            mcp_token_file: None,
         };
+        cfg.mcp_token_file = cfg.mcp_token.clone();
         if let Ok(v) = std::env::var("MIRGIT_LISTEN")
             && !v.trim().is_empty()
         {
@@ -103,6 +114,12 @@ impl ServerConfig {
         {
             cfg.admin_password = Some(v);
         }
+        if let Ok(v) = std::env::var("MIRGIT_MCP_TOKEN")
+            && !v.trim().is_empty()
+        {
+            cfg.mcp_token_env = Some(v.trim().to_string());
+            cfg.mcp_token = cfg.mcp_token_env.clone();
+        }
         Ok(cfg)
     }
 }
@@ -116,7 +133,7 @@ pub const DEFAULT_DATA_DIR: &str = "./data";
 pub const EXAMPLE_SERVER_CONFIG: &str = r#"# MirGit 服务配置文件
 # 环境变量（MIRGIT_LISTEN / MIRGIT_DATA_DIR / MIRGIT_DATABASE_URL（兼容
 # DATABASE_URL，MIRGIT_DATABASE_URL 优先）/ MIRGIT_CACHE_URL（兼容 REDIS_URL，
-# MIRGIT_CACHE_URL 优先）/ MIRGIT_ADMIN_PASSWORD）优先级高于本文件。
+# MIRGIT_CACHE_URL 优先）/ MIRGIT_ADMIN_PASSWORD / MIRGIT_MCP_TOKEN）优先级高于本文件。
 
 # HTTP 监听地址
 #listen = "0.0.0.0:18686"
@@ -136,6 +153,10 @@ pub const EXAMPLE_SERVER_CONFIG: &str = r#"# MirGit 服务配置文件
 
 # 预置管理员口令（仅首次设置口令时生效；也可用环境变量 MIRGIT_ADMIN_PASSWORD）
 #admin_password = "change-me"
+
+# MCP 访问令牌（配置后启用 /mcp 端点，优先级高于全局设置中生成的令牌；
+# 也可用环境变量 MIRGIT_MCP_TOKEN，环境变量优先；留空/不设置时使用设置页生成的令牌）
+#mcp_token = "mgt-change-me"
 "#;
 
 #[cfg(test)]
@@ -158,6 +179,7 @@ mod server_config_tests {
             std::env::remove_var("REDIS_URL");
             std::env::remove_var("MIRGIT_CACHE_URL");
             std::env::remove_var("MIRGIT_ADMIN_PASSWORD");
+            std::env::remove_var("MIRGIT_MCP_TOKEN");
         }
     }
 
@@ -175,6 +197,9 @@ mod server_config_tests {
         assert!(cfg.database_url.is_none());
         assert!(cfg.cache_url.is_none());
         assert!(cfg.admin_password.is_none());
+        assert!(cfg.mcp_token.is_none());
+        assert!(cfg.mcp_token_env.is_none());
+        assert!(cfg.mcp_token_file.is_none());
         unsafe { std::env::remove_var("MIRGIT_CONFIG") };
         fs::remove_dir_all(&dir).ok();
     }
@@ -187,7 +212,7 @@ mod server_config_tests {
         let path = dir.join("config.toml");
         fs::write(
             &path,
-            "listen = \"127.0.0.1:9999\"\ndata_dir = \"/tmp/mirgit-data\"\ndatabase_url = \"postgres://u:p@localhost/db\"\ncache_url = \"valkey://127.0.0.1:6379\"\nadmin_password = \"from-file\"\n",
+            "listen = \"127.0.0.1:9999\"\ndata_dir = \"/tmp/mirgit-data\"\ndatabase_url = \"postgres://u:p@localhost/db\"\ncache_url = \"valkey://127.0.0.1:6379\"\nadmin_password = \"from-file\"\nmcp_token = \"mgt-from-file\"\n",
         )
         .unwrap();
         clear_env();
@@ -201,6 +226,9 @@ mod server_config_tests {
         );
         assert_eq!(cfg.cache_url.as_deref(), Some("valkey://127.0.0.1:6379"));
         assert_eq!(cfg.admin_password.as_deref(), Some("from-file"));
+        assert_eq!(cfg.mcp_token.as_deref(), Some("mgt-from-file"));
+        assert!(cfg.mcp_token_env.is_none());
+        assert_eq!(cfg.mcp_token_file.as_deref(), Some("mgt-from-file"));
         unsafe { std::env::remove_var("MIRGIT_CONFIG") };
         fs::remove_dir_all(&dir).ok();
     }
@@ -213,7 +241,7 @@ mod server_config_tests {
         let path = dir.join("config.toml");
         fs::write(
             &path,
-            "listen = \"127.0.0.1:9999\"\nadmin_password = \"from-file\"\n",
+            "listen = \"127.0.0.1:9999\"\nadmin_password = \"from-file\"\nmcp_token = \"mgt-from-file\"\n",
         )
         .unwrap();
         clear_env();
@@ -223,6 +251,7 @@ mod server_config_tests {
         unsafe { std::env::set_var("MIRGIT_DATABASE_URL", "mysql://u:p@localhost/db") };
         unsafe { std::env::set_var("MIRGIT_CACHE_URL", "redis://127.0.0.1:6379/1") };
         unsafe { std::env::set_var("MIRGIT_ADMIN_PASSWORD", "from-env") };
+        unsafe { std::env::set_var("MIRGIT_MCP_TOKEN", "mgt-from-env") };
         let cfg = ServerConfig::load().expect("环境变量应覆盖文件");
         assert_eq!(cfg.listen, "0.0.0.0:7777");
         assert_eq!(cfg.data_dir, PathBuf::from("/tmp/env-data"));
@@ -232,6 +261,9 @@ mod server_config_tests {
         );
         assert_eq!(cfg.cache_url.as_deref(), Some("redis://127.0.0.1:6379/1"));
         assert_eq!(cfg.admin_password.as_deref(), Some("from-env"));
+        assert_eq!(cfg.mcp_token.as_deref(), Some("mgt-from-env"));
+        assert_eq!(cfg.mcp_token_env.as_deref(), Some("mgt-from-env"));
+        assert_eq!(cfg.mcp_token_file.as_deref(), Some("mgt-from-file"));
         clear_env();
         fs::remove_dir_all(&dir).ok();
     }

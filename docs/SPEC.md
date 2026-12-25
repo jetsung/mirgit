@@ -14,7 +14,10 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 - **绝不执行本地 `git` 命令**（clone/push 等）；服务端**零子进程**：打开外部链接由
   前端 `window.open` 完成，后端 `/api/open-in-browser` 仅校验并回传目标 URL；
 - 定位是"服务端配置"：配置源平台使其原生完成同步，或确保目标仓库存在且权限正确；
-- Web 应用：浏览器访问的 SPA；任何请求与交互不阻塞界面响应。
+- Web 应用：浏览器访问的 SPA；任何请求与交互不阻塞界面响应；
+- 同时提供 **MCP（Model Context Protocol）服务**（根路径 `/mcp`，无状态 Streamable HTTP）：
+  让 AI 客户端以工具/资源方式读取与管理仓库、镜像与全局设置，与 Web 端共享同一业务执行路径
+  （限流退避、互斥标志、缓存写路径、SSE 事件与脱敏规则一致），见 §10。
 
 ## 2. 配置存储
 
@@ -24,7 +27,9 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
   平台条目、全局设置与
   管理员口令哈希落库，不读写本地 JSON 配置文件；仓库缓存见 §3。
 - 各后端维护各自的迁移脚本（`sqlite` / `postgres` / `mysql` 目录）；启动时按后端执行迁移。
-- 平台条目结构见 §4；全局设置（如 `request_timeout_secs`）以键值形式存放。
+- 平台条目结构见 §4；全局设置（如 `request_timeout_secs`、`mcp_token`）以键值形式存放。
+  其中 `mcp_token` 为设置页生成的 MCP 访问令牌（可被配置文件 `mcp_token` / 环境变量
+  `MIRGIT_MCP_TOKEN` 覆盖，来源优先级见 §10.3）。
 - **向后兼容**：新增字段必须容许缺失（缺省值）；未知键忽略。
 
 ## 3. 仓库缓存
@@ -415,6 +420,15 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   **所有平台 API 请求共用**（列表/详情/更新/删除/镜像等）；保存后**立即生效**
   （之后构建的所有请求客户端都使用新值）并**落盘持久化**，下次启动保持。
   保存成功提示「全局设置已保存：请求超时 N 秒」并关闭窗体。
+- **MCP 服务区块**（同一弹窗内，位于请求超时设置下方）：
+  - 展示端点地址 `<当前站点 origin>/mcp`（只读文本，复制由用户自行选取或经复制按钮）；
+  - 展示启用状态（已启用 / 未启用）、生效来源（`环境变量 MIRGIT_MCP_TOKEN` /
+    `配置文件 mcp_token` / `设置页生成的令牌` / `未配置`）与脱敏令牌（`****` + 末 4 位）；
+  - 来源为环境变量或配置文件时显示只读来源提示（此时生成/清除数据库令牌不改变生效来源）；
+  - 操作按钮：生成令牌（来源为 `settings` 时文案为「重置令牌」）与停用令牌（来源为
+    `settings` 时可用）；生成后**一次性**展示明文令牌与复制按钮（`navigator.clipboard.writeText`，
+    失败提示「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；
+  - 停用后若没有其他来源则 `/mcp` 恢复拒绝所有请求（401）；操作进行中按钮防重入。
 - **与全局提示层的层级关系**：浮出菜单位于普通前景层，全局 toast 的拦截层仍在其上——
   toast 显示期间菜单不可点击（与所有前景窗体一致，不为菜单开例外）。
 
@@ -498,6 +512,9 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   首次等 3 秒、其后指数增长并封顶单次 20 秒，累计等待不超过 **2 分钟**窗口
   （剩余时间不足以完成下一次等待则放弃并上报错误）；每次等待期间向 UI 反馈
   「命中平台速率限制，N 秒后重试…」。非限流错误（401/403/404/网络失败）**不重试**，直接上报。
+- **MCP 工具调用同步等待**：MCP 无状态请求在 HTTP 请求内 `.await` 业务执行函数（不另起后台任务），
+  长操作（刷新仓库列表、AtomGit 镜像写入排队）耗时受全局请求超时与限流退避窗口约束，客户端
+  需配置足够超时；执行期间照常向 Web 端推送 SSE 事件，两端缓存保持一致。
 
 ## 8. 安全与凭据
 
@@ -513,6 +530,14 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
 - **忘记口令的运维通道**：`reset-password` 子命令连接配置指向的数据库，交互式输入新口令
   （符合口令策略）后覆盖口令哈希，**不校验旧口令**；执行前应停止服务以避免写冲突，
   完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。
+- **MCP 访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制），
+  生效来源优先级 `MIRGIT_MCP_TOKEN`（环境变量）> `config.toml` 的 `mcp_token` > 数据库
+  `settings.mcp_token`；三者皆无时 `/mcp` 恒返回 401（默认关闭）。明文仅由
+  `POST /api/mcp/token` 响应返回一次，`GET /api/mcp`、日志、错误文案与事件载荷一律只出现
+  脱敏值（`****` + 末 4 位）；比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。
+  `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或
+  `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。
+  公网部署应经 TLS 反向代理，避免令牌明文传输。
 
 ## 9. 错误处理
 
@@ -525,3 +550,109 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   → 非 JSON 的纯文本原文 → 都没有（空体或 HTML 错误页）则退回状态码文案（保留 403/404/429 提示）。
   原文超过 200 字符截断省略；**响应体可能回显凭据，进入文案前必须把已知令牌替换为脱敏形式**。
   其他平台维持仅状态码的文案。
+- **MCP 错误分层**：协议层错误（解析失败、非法请求、未知方法、非法参数/未知工具/未知资源）
+  以 JSON-RPC error 返回；工具业务与参数错误以 `tools/call` 结果 `isError: true` + 中文
+  「错误：…」返回，平台原文照常透传，文案不含裸令牌。
+
+## 10. MCP 服务
+
+MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，供 AI 客户端以工具与资源方式
+访问同一套仓库管理能力。协议实现为手写 2025-era 无状态子集（不引入官方 SDK），不新增依赖与数据库迁移。
+
+### 10.1 端点与传输
+
+- 端点：**根路径 `POST /mcp`**（不在 `/api` 下）；`GET /mcp` 与 `DELETE /mcp` 返回
+  `405 Method Not Allowed` + `Allow: POST`（不提供独立 SSE 流与会话删除）。
+- 无状态 Streamable HTTP：每次 `POST` 携带**单条** JSON-RPC 2.0 消息（不支持批量数组），
+  成功与错误响应均为 `application/json`；**不分配 `Mcp-Session-Id`**（重启不丢会话，无跨请求状态）。
+- 通知：无 `id` 的通知（如 `notifications/initialized`）返回 HTTP `202` 空体。
+- 解析失败（非法 JSON）返回 HTTP `400` + JSON-RPC `-32700`（`id: null`）；JSON-RPC 层错误
+  （`-32600`/`-32601`/`-32602`）返回 HTTP `200` 的 JSON-RPC error 响应。
+
+### 10.2 协议方法
+
+| 方法 | 说明 |
+| --- | --- |
+| `initialize` | 协议版本协商：支持 `2025-11-25` > `2025-06-18` > `2025-03-26`；请求版本在支持列表内原样回显，否则回服务端最高版本；返回 `capabilities: {tools: {}, resources: {}}`、`serverInfo: {name: "mirgit", version: <CARGO_PKG_VERSION>}` 与 `instructions` 用法简述 |
+| `notifications/initialized` | 通知（无 `id`），返回 202 |
+| `ping` | 返回 `result: {}` |
+| `tools/list` | 返回 11 个工具定义（`name`、`description`、`inputSchema`、`annotations`） |
+| `tools/call` | 调用工具：`{name, arguments?}`；未知工具名 → `-32602` |
+| `resources/list` | 返回 2 个静态资源 |
+| `resources/templates/list` | 返回 3 个资源模板 |
+| `resources/read` | 读取资源：`{uri}` → `{contents: [{uri, mimeType, text}]}`；未知 URI/平台/仓库不在缓存 → `-32602` 且 `error.data.uri` 回传 URI |
+
+- 未知方法 → `-32601`；非法请求（非对象、`jsonrpc != "2.0"`、`method` 缺失、`params` 类型错、
+  `id` 类型非法）→ `-32600`；参数校验失败 → `-32602`。
+- **工具结果格式**：成功为 `{content: [{type: "text", text: <格式化 JSON>}], structuredContent?: <对象或数组>}`
+  （对象/数组结果同时给 `structuredContent`，兼容新旧客户端）；工具业务/参数错误为
+  `{content: [{type: "text", text: "错误：<中文原因>"}], isError: true}`（不当作 JSON-RPC 错误）。
+- **平台显式化**：工具参数 `platform_id` 缺省时取当前选中平台；显式传入时**不改变**
+  Web 端的 `selected_platform_id`，并跳过「选中平台已切换则丢弃」检查。
+- 所有工具共享 Web 端业务执行路径：`rate_limited!` 限流退避、互斥标志（`mirror_applying` /
+  `repo_deleting`）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致；并发冲突返回清晰中文错误
+  （如「已有镜像操作执行中，请稍候」「仓库删除进行中」）。
+
+### 10.3 认证与 Origin 校验
+
+- 生效令牌来源优先级：**环境变量 `MIRGIT_MCP_TOKEN` > `config.toml` 的 `mcp_token` > 数据库
+  `settings.mcp_token`**；三者皆无时 MCP 视为关闭，`/mcp` 恒返回 401。环境变量/配置文件存在时
+  设置页展示来源并提示只读；仍允许生成/清除数据库值，但生效来源不变。
+- 请求头 `Authorization: Bearer <token>`（scheme 大小写不敏感）；缺失、格式错、不匹配或未配置
+  统一返回 `401` + `WWW-Authenticate: Bearer` + 简短 JSON 错误体，不区分具体原因。
+- 令牌比较使用**常量时间**实现；令牌格式 `mgt_` + 64 位十六进制（约 244 位随机）。
+- **Origin 校验在认证之前**：请求携带 `Origin` 时解析其 `host[:port]` 与请求 `Host` 头比较，
+  不一致返回 `403`；`Origin: null`、非 `http(s)` scheme 或带路径的 `Origin` 一律 `403`；
+  不校验 scheme（反代 HTTP/HTTPS 均可用）；**无 `Origin` 头（非浏览器客户端）放行**。
+  目的为防 DNS rebinding 跨站访问。
+- 令牌管理接口（会话 Cookie 认证，非 Bearer）：`GET /api/mcp`（状态/来源/脱敏令牌）、
+  `POST /api/mcp/token`（生成并写数据库，**明文仅本次响应返回一次**）、
+  `DELETE /api/mcp/token`（清除数据库令牌；env/config 来源不受影响）。
+
+### 10.4 工具清单
+
+| 工具 | 参数 | 注解（readOnly / idempotent / destructive） | 说明 |
+| --- | --- | --- | --- |
+| `list_platforms` | 无 | 只读 / 幂等 / 非破坏 | 返回 `{platforms: PlatformView[], selected_platform_id}`（令牌脱敏） |
+| `list_repos` | `platform_id?`、`refresh?: bool=false` | 只读 / 幂等 / 非破坏 | 默认读本地缓存（零网络）；`refresh=true` 实时刷新并落库，返回 `{platform_id, platform_name, repos}` |
+| `get_repo_details` | `platform_id?`、`owner`、`name` | 只读 / 幂等 / 非破坏 | 实时拉取仓库详情（`RepoDetails`） |
+| `get_settings` | 无 | 只读 / 幂等 / 非破坏 | 返回 `{request_timeout_secs}` |
+| `update_repo` | `platform_id?`、`owner`、`name`、`description?`、`website?`、`private: bool` | 写 / 幂等 / 非破坏 | 更新元数据并返回最新详情；`description`/`website` 缺失、`null` 或空白串均视为清空 |
+| `create_repo` | `platform_id`、`path`、`private?: bool=false`、`description?: string=""` | 写 / 非幂等 / 非破坏 | 在目标平台建仓（含 Codeup 路径规范化），不自动设置镜像；返回 `{platform_id, platform_name, path, owner, repo_name}` |
+| `delete_repo` | `platform_id?`、`owner`、`name`、`confirm: bool` | 写 / 非幂等 / **破坏** | **不可逆**；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零请求；与刷新/删除互斥 |
+| `list_mirrors` | `platform_id?`、`owner`、`repo_path` | 只读 / 幂等 / 非破坏 | 源平台不支持推送镜像时返回 `isError`；返回 `{platform_id, platform_name, owner, repo_path, mirrors}`，镜像 URL 脱敏 |
+| `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 写 / 非幂等 / 非破坏 | 复用全部前置校验（目标平台存在、用户名、AtomGit 网页令牌、单仓 5 条上限、互斥）；返回 `{message, mirrors}`（脱敏） |
+| `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 写 / 非幂等 / **破坏** | 返回 `{message, mirrors}`（脱敏） |
+| `update_settings` | `request_timeout_secs: integer` | 写 / 幂等 / 非破坏 | 1–600 校验；立即生效并落库；返回 `{request_timeout_secs}` |
+
+- 工具名 `snake_case`、动词开头；`inputSchema` 为手写 JSON Schema（`type: "object"`、
+  `properties`、`required`、字段 `description`）；`annotations` 三项
+  （`readOnlyHint`/`idempotentHint`/`destructiveHint`）与实现一致。
+- 参数缺失、类型错、空串必填项等 → `isError: true` 中文原因；未知工具名 → `-32602`。
+- `create_repo` 为单步明确操作，不做 Web 端「检测→确认→创建」两步流程，也不去重；已存在时透传平台错误。
+- 不提供平台条目增删改工具（平台条目含令牌，属敏感配置，仅经 Web 设置界面维护）。
+
+### 10.5 资源（只读本地缓存）
+
+- **静态资源**（`resources/list`）：
+  - `mirgit://platforms`：`{platforms, selected_platform_id}`（平台令牌脱敏）；
+  - `mirgit://settings`：`{request_timeout_secs}`。
+- **资源模板**（`resources/templates/list`）：
+  - `mirgit://repos/{platform_id}`：该平台缓存仓库摘要数组；
+  - `mirgit://repo/{platform_id}/{owner}/{name}`：缓存中匹配的仓库行（`owner` 精确匹配且
+    缓存行 `r.path == name || r.name == name`，兼容 AtomGit 路径段与显示名差异）；
+  - `mirgit://mirrors/{platform_id}/{owner}/{repo}`：缓存仓库行的 `push_mirrors`（脱敏）；
+    不支持推送镜像的平台直接返回空数组（不要求仓库在缓存中）。
+- `owner` 允许包含 `/` 多段路径（如 GitLab 子群组）：URI 按首段 `platform_id`、末段仓库名、
+  中间段拼回 `owner` 解析（至少 3 段）。
+- 资源只读本地配置与仓库缓存，**不发起任何平台网络请求**；内容类型 `application/json`，
+  文本为格式化 JSON，凭据段与令牌一律脱敏。
+- 未知 URI、平台不存在或仓库不在缓存 → JSON-RPC `-32602`（`error.data.uri` 带请求 URI）。
+- `resources/read` 返回 `{contents: [{uri, mimeType: "application/json", text: <JSON>}]}`。
+
+### 10.6 安全与部署约束
+
+- MCP 令牌脱敏、日志与错误文案不得出现明文令牌；生成响应仅返回一次明文（详见 §8）。
+- 公网部署应经 TLS 反向代理暴露 `/mcp`；同机/内网访问可直连。
+- 默认关闭（未配置令牌时拒绝一切 `/mcp` 请求）；启用后在全局设置弹窗生成令牌或经
+  `MIRGIT_MCP_TOKEN` / `mcp_token` 配置。

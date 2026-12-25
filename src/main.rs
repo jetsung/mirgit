@@ -9,6 +9,7 @@ mod config;
 mod db;
 mod events;
 mod logic;
+mod mcp;
 mod models;
 mod providers;
 mod repo_cache;
@@ -239,6 +240,8 @@ fn run_server() -> anyhow::Result<()> {
             db: pool,
             cache,
             hub: web::EventHub::new(),
+            mcp_token_env: server_cfg.mcp_token_env.clone(),
+            mcp_token_file: server_cfg.mcp_token_file.clone(),
         };
 
         // 预置管理员口令（仅首次；环境变量或配置文件）。

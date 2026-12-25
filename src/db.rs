@@ -268,6 +268,21 @@ pub mod settings {
             .with_context(|| format!("写入设置 {key} 失败"))?;
         Ok(())
     }
+
+    pub async fn delete(pool: &DbPool, key: &str) -> anyhow::Result<()> {
+        let sql = match pool.backend {
+            DbBackend::MySql => pool.adapt_sql("DELETE FROM settings WHERE `key` = ?"),
+            DbBackend::Sqlite | DbBackend::Postgres => {
+                pool.adapt_sql("DELETE FROM settings WHERE key = ?")
+            }
+        };
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(key)
+            .execute(&pool.inner)
+            .await
+            .with_context(|| format!("删除设置 {key} 失败"))?;
+        Ok(())
+    }
 }
 
 /// 管理员口令哈希存取（单行表）。
@@ -492,6 +507,18 @@ mod tests {
             "重复写入应覆盖"
         );
         assert!(settings::get(pool, "missing").await.unwrap().is_none());
+        settings::set(pool, "mcp_token", "mgt-demo").await.unwrap();
+        assert_eq!(
+            settings::get(pool, "mcp_token").await.unwrap().as_deref(),
+            Some("mgt-demo")
+        );
+        settings::delete(pool, "mcp_token").await.unwrap();
+        assert!(
+            settings::get(pool, "mcp_token").await.unwrap().is_none(),
+            "删除后应读不到该设置"
+        );
+        // 删除不存在的键不报错。
+        settings::delete(pool, "missing").await.unwrap();
         assert!(auth::get_password_hash(pool).await.unwrap().is_none());
         auth::set_password_hash(pool, "$argon2id$hash")
             .await

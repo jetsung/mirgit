@@ -4,6 +4,8 @@
  */
 import type {
   ConfigView,
+  McpStatus,
+  McpTokenGenerated,
   MirrorsLoadedEvent,
   MirrorRefreshSource,
   OfficialUrls,
@@ -97,6 +99,16 @@ export const setGlobalSettings = (requestTimeoutSecs: number) =>
     method: "PUT",
     body: JSON.stringify({ request_timeout_secs: requestTimeoutSecs }),
   });
+
+// ----- MCP 服务令牌（会话认证；Bearer 令牌用于根路径 /mcp） -----
+
+/** 读取 MCP 服务状态：启用状态、生效来源与脱敏令牌。 */
+export const getMcpSettings = () => call<McpStatus>("/api/mcp");
+/** 生成（重置）数据库 MCP 令牌：响应中的明文 token 仅返回一次。 */
+export const generateMcpToken = () => post<McpTokenGenerated>("/api/mcp/token");
+/** 停用（清除）数据库 MCP 令牌：环境变量/配置文件来源不受影响。 */
+export const deleteMcpToken = () =>
+  call<{ ok: boolean }>("/api/mcp/token", { method: "DELETE" });
 
 // ----- 选择与仓库任务 -----
 

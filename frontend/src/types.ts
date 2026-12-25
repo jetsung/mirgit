@@ -170,6 +170,25 @@ export interface OperationResultEvent {
   message: string;
 }
 
+// ----- MCP 令牌管理（web/mod.rs 的 /api/mcp* 端点） -----
+
+/** MCP 令牌生效来源（与 src/mcp/token.rs 的 TokenSource::as_str 对齐）。 */
+export type McpTokenSource = "env" | "config" | "settings" | "none";
+
+/** MCP 服务状态（GET /api/mcp）：令牌仅脱敏展示。 */
+export interface McpStatus {
+  enabled: boolean;
+  source: McpTokenSource;
+  masked_token: string;
+}
+
+/** 新生成的 MCP 令牌（POST /api/mcp/token）：明文仅本次响应返回一次。 */
+export interface McpTokenGenerated {
+  token: string;
+  masked_token: string;
+  source: McpTokenSource;
+}
+
 /** 事件名常量（与 events.rs 的 EV_* 常量对齐）。 */
 export const EVENTS = {
   progress: "progress",

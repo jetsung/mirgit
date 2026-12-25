@@ -24,6 +24,10 @@ GitLab / GitHub / AtomGit / CNB / 云效 Codeup）上的仓库。单二进制部
   安装为独立应用（离线可打开页面，接口请求仍走网络）。
 - **Web 服务形态**：REST API + SSE 事件推送；argon2 口令哈希 + 会话认证，
   首次启动设置管理员口令。
+- **MCP 服务**：根路径 `POST /mcp` 提供无状态 Streamable HTTP（JSON-RPC 2.0）端点，
+  供 AI 客户端以 11 个工具（只读查询、仓库更新/创建/删除、镜像管理、全局设置）与 5 个只读资源
+  管理仓库；独立 Bearer 令牌认证（设置页生成或 `MIRGIT_MCP_TOKEN` / `mcp_token` 配置），
+  与 Web 端共享限流退避、互斥、缓存与脱敏规则。
 
 ## 支持平台
 
@@ -196,7 +200,7 @@ MIRGIT_CACHE_URL='redis://valkey:6379/0' \
 | [配置参考](docs/03-configuration.md) | `config.toml` 与 `MIRGIT_*` 环境变量、全局设置、数据库 |
 | [平台提供商](docs/04-providers.md) | 七类平台的地址预设、令牌权限、镜像能力与注意事项 |
 | [上游平台 API](docs/API.md) | 各平台实际使用的上游接口与字段约定索引 |
-| [REST API](docs/05-api.md) | MirGit 自身 REST / SSE 接口说明（机器契约见 [`docs/openapi.yaml`](docs/openapi.yaml)） |
+| [REST API](docs/05-api.md) | MirGit 自身 REST / SSE / MCP 接口说明（机器契约见 [`docs/openapi.yaml`](docs/openapi.yaml)） |
 | [本地开发](docs/06-development.md) | just 命令、测试、CI 流水线、文档站点、品牌与 PWA 资源 |
 | [功能规范（SPEC）](docs/SPEC.md) | 语言无关的完整功能规范 |
 
@@ -215,10 +219,11 @@ data_dir = "./data"            # 默认 SQLite 数据目录
 # database_url = "…"           # 可选：postgres:// / mysql:// / sqlite:// URL；缺省用 <data_dir>/mirgit.db
 # cache_url = "…"              # 可选：redis:// / rediss:// / valkey:// / valkeys://；缺省用数据库 repo_cache 表
 # admin_password = "…"         # 预置管理员口令（可选；仅首次设置生效）
+# mcp_token = "…"              # 可选：MCP 访问令牌（启用 /mcp；优先级低于 MIRGIT_MCP_TOKEN、高于设置页生成的令牌）
 ```
 
 环境变量优先级最高：`MIRGIT_LISTEN`、`MIRGIT_DATA_DIR`、`MIRGIT_DATABASE_URL`、
-`MIRGIT_CACHE_URL`、`MIRGIT_ADMIN_PASSWORD`（均可选）。数据库默认使用 SQLite（`<data_dir>/mirgit.db`），
+`MIRGIT_CACHE_URL`、`MIRGIT_ADMIN_PASSWORD`、`MIRGIT_MCP_TOKEN`（均可选）。数据库默认使用 SQLite（`<data_dir>/mirgit.db`），
 通过 `database_url` / `MIRGIT_DATABASE_URL`（也兼容通用别名 `DATABASE_URL`，
 `MIRGIT_DATABASE_URL` 优先）可切换为 PostgreSQL 或 MySQL
 （`postgres://user:pass@host:5432/db`、`mysql://user:pass@host:3306/db`），
@@ -231,6 +236,42 @@ data_dir = "./data"            # 默认 SQLite 数据目录
 会话有效期 24 小时。忘记口令时先停止服务，再执行 `mirgit reset-password`
 （容器内：`docker exec -it mirgit mirgit reset-password`）交互输入新口令，
 完成后重启即可登录。
+
+### MCP 服务
+
+MirGit 在根路径 `POST /mcp` 提供 MCP（Model Context Protocol）无状态 Streamable HTTP
+端点（JSON-RPC 2.0 子集，支持协议版本 `2025-11-25` / `2025-06-18` / `2025-03-26`）。
+默认关闭，启用方式任选其一（生效来源优先级从高到低）：
+
+1. 环境变量 `MIRGIT_MCP_TOKEN`；
+2. 配置文件 `config.toml` 的 `mcp_token`；
+3. 登录后在「全局设置 → MCP 服务」生成令牌（写入数据库 `settings.mcp_token`，
+   明文仅生成时展示一次，之后仅显示脱敏值；可重置/停用）。
+
+客户端请求需携带 `Authorization: Bearer <token>`；服务端校验 `Origin` 防跨站
+（无 `Origin` 的非浏览器客户端放行）。公网部署请经 TLS 反向代理暴露 `/mcp`。
+
+```json
+{
+  "mcpServers": {
+    "mirgit": {
+      "url": "http://127.0.0.1:18686/mcp",
+      "headers": {
+        "Authorization": "Bearer mgt_…"
+      }
+    }
+  }
+}
+```
+
+工具清单（11 个）：`list_platforms`、`list_repos`、`get_repo_details`、`get_settings`、
+`update_repo`、`create_repo`、`delete_repo`（需显式 `confirm: true`）、`list_mirrors`、
+`add_mirror`、`remove_mirror`、`update_settings`；只读资源：`mirgit://platforms`、
+`mirgit://settings` 及模板 `mirgit://repos/{platform_id}`、
+`mirgit://repo/{platform_id}/{owner}/{name}`、`mirgit://mirrors/{platform_id}/{owner}/{repo}`。
+完整协议、参数与错误码见 [REST API](docs/05-api.md) 与
+[功能规范 §10](docs/SPEC.md)。工具调用为同步等待，长操作（刷新仓库、AtomGit 镜像排队）
+可能耗时数十秒，客户端超时需相应放宽。
 
 ## 项目结构
 
@@ -248,6 +289,12 @@ src/
 ├── models.rs        # 强类型模型（平台条目、仓库摘要/详情、元数据更新）
 ├── config.rs        # config.toml 读取（文件 + 环境变量）
 ├── logic.rs         # 纯函数（镜像路径推导、排序、脱敏）
+├── mcp/             # MCP 服务（根路径 /mcp）
+│   ├── mod.rs       # axum handler：Origin/Bearer 校验、JSON-RPC 2.0 分发、GET/DELETE 405
+│   ├── protocol.rs  # JSON-RPC 信封、错误码、协议版本协商、initialize/ping
+│   ├── token.rs     # MCP 令牌解析（env > config > settings）、生成、脱敏、常量时间比较
+│   ├── tools.rs     # 11 个工具的 schema/注解与调用分发（复用 tasks::execute_*）
+│   └── resources.rs # 只读资源与模板（本地缓存，不发起网络）
 └── providers/       # 各平台 REST API 实现
     ├── mod.rs       # GitProvider 统一 trait 与 provider 工厂
     ├── gitea.rs     # Gitea
@@ -283,6 +330,10 @@ zensical.toml       # 文档站点配置（docs/ → site/）
 6. **配置向后兼容**：`PlatformEntry` 新增字段必须 `#[serde(default)]`。
 7. **文档同步**：改动用户可见功能/接口/配置时同步更新 `docs/` 对应页面与
    `docs/openapi.yaml`；完整规范见 `docs/SPEC.md`，开发约束见 `AGENTS.md`。
+8. **MCP 约束**：`/mcp` 位于根路径且自带 Bearer 认证（不走会话中间件），认证前校验
+   `Origin`；令牌来源优先级 `MIRGIT_MCP_TOKEN` > `mcp_token` > 数据库 `settings.mcp_token`，
+   明文仅在生成响应返回一次，其余（日志/错误/资源）一律脱敏；工具必须复用 `tasks::execute_*`
+   共享执行路径，不得绕过限流退避、互斥标志、缓存落库与 SSE 事件；资源只读本地缓存不发起网络。
 
 ## 许可证
 

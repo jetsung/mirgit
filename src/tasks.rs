@@ -1,7 +1,9 @@
-//! 后台异步任务：仓库刷新/详情/更新/删除、镜像列表/增删、目标检测与建仓。
+//! 后台异步任务与共享执行函数：仓库刷新/详情/更新/删除、镜像列表/增删、目标检测与建仓。
 //!
 //! 约定（与 AGENTS.md 一致）：
-//! - 所有网络操作跑在 `tokio::spawn`，结果经 EventHub（SSE）推送到前端，不阻塞 UI；
+//! - 每个操作提供 `execute_*` 异步执行函数（前置校验、限流退避、provider 调用、缓存落库
+//!   与 SSE 推送）；Web 端 `spawn_*` 仅做 `tokio::spawn` 包装，MCP 工具直接 `await`
+//!   执行函数并取得结果——两端共享同一执行语义；
 //! - provider 调用一律包在 `rate_limited!`（转调 `providers::retry_on_rate_limit`），
 //!   等待提示经 `progress` 事件回推；
 //! - 共享状态锁只在读写快照的短临界区内持有，任务体内不跨 `await` 持锁；
@@ -16,7 +18,7 @@ use crate::events::{
     MirrorsLoadedEvent, OperationResultEvent, ProgressEvent, sanitize_mirrors, sanitize_repos,
 };
 use crate::logic;
-use crate::models::{PlatformEntry, PushMirrorInfo, RepoMetadataUpdate};
+use crate::models::{PlatformEntry, PushMirrorInfo, RepoDetails, RepoMetadataUpdate, RepoSummary};
 use crate::providers;
 use crate::web::SharedState;
 
@@ -51,20 +53,47 @@ fn emit_result(state: &SharedState, ok: bool, message: impl Into<String>) {
     );
 }
 
+/// 锁内解析源平台：`Some(id)` 按 id 查找（不改变选中态）；`None` 取当前选中平台。
+fn resolve_source_locked(
+    holder: &AppStateHolder,
+    platform_id: Option<&str>,
+) -> Result<PlatformEntry, String> {
+    match platform_id {
+        Some(pid) => holder
+            .config
+            .platforms
+            .iter()
+            .find(|p| p.id == pid)
+            .cloned()
+            .ok_or_else(|| "平台不存在".to_string()),
+        None => {
+            let pid = holder
+                .selected_platform_id
+                .clone()
+                .ok_or("请先在左侧选择源平台")?;
+            holder
+                .config
+                .platforms
+                .iter()
+                .find(|p| p.id == pid)
+                .cloned()
+                .ok_or_else(|| "源平台不存在，请刷新配置".to_string())
+        }
+    }
+}
+
+/// 解析源平台条目快照（短临界区）：`None` 取当前选中平台，`Some(id)` 显式指定。
+pub fn source_context_for(
+    state: &SharedState,
+    platform_id: Option<&str>,
+) -> Result<PlatformEntry, String> {
+    let holder = lock(&state.holder);
+    resolve_source_locked(&holder, platform_id)
+}
+
 /// 选中源平台条目快照（短临界区）。
 fn source_context(state: &SharedState) -> Result<PlatformEntry, String> {
-    let holder = lock(&state.holder);
-    let pid = holder
-        .selected_platform_id
-        .clone()
-        .ok_or("请先在左侧选择源平台")?;
-    holder
-        .config
-        .platforms
-        .iter()
-        .find(|p| p.id == pid)
-        .cloned()
-        .ok_or_else(|| "源平台不存在，请刷新配置".to_string())
+    source_context_for(state, None)
 }
 
 /// 镜像写入前置校验（纯函数，可单测）：
@@ -89,85 +118,241 @@ pub fn compose_mirror_url(target: &PlatformEntry, path: &str) -> String {
     )
 }
 
-/// 落盘某平台的仓库缓存（当前内存快照）。
-/// 拉取仓库列表：完成后更新内存缓存、落盘并推送 `repos-loaded`。
+/// 尝试置位仓库删除互斥标志；已在进行中时返回错误（REST handler 与 MCP 工具共用）。
+pub fn try_begin_delete(state: &SharedState) -> Result<(), String> {
+    let mut holder = lock(&state.holder);
+    if holder.repo_deleting {
+        return Err("仓库删除进行中".to_string());
+    }
+    holder.repo_deleting = true;
+    Ok(())
+}
+
+/// 镜像操作执行结果（`mirrors` 为刷新成功后的脱敏列表）。
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // 供 MCP 工具（src/mcp/tools.rs）读取完整结果字段
+pub struct MirrorActionOutcome {
+    pub message: String,
+    pub mirrors: Option<Vec<PushMirrorInfo>>,
+}
+
+/// 目标仓库检测结果。
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // 供 MCP 工具（src/mcp/tools.rs）读取完整结果字段
+pub struct TargetRepoCheckOutcome {
+    pub target_platform_id: String,
+    pub path: String,
+    pub owner: String,
+    pub repo_name: String,
+    pub exists: bool,
+    pub description: String,
+}
+
+/// 目标仓库创建结果。
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // 供 MCP 工具（src/mcp/tools.rs）读取完整结果字段
+pub struct CreateRepoOutcome {
+    pub platform_id: String,
+    pub platform_name: String,
+    pub path: String,
+    pub owner: String,
+    pub repo_name: String,
+}
+
+/// 拉取仓库列表：完成后更新内存缓存、落库并推送 `repos-loaded`。
+/// `platform_id` 为 `None` 时使用当前选中平台；显式传入时不改变选中态。
+pub async fn execute_refresh_repos(
+    state: &SharedState,
+    platform_id: Option<&str>,
+) -> Result<Vec<RepoSummary>, String> {
+    let entry = match source_context_for(state, platform_id) {
+        Ok(entry) => entry,
+        Err(msg) => {
+            emit_result(state, false, msg.clone());
+            return Err(msg);
+        }
+    };
+    let result = match providers::for_entry(&entry) {
+        Ok(provider) => rate_limited!(state, || provider.fetch_repos()).await,
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(repos) => {
+            {
+                let mut holder = lock(&state.holder);
+                holder.repos_cache.insert(entry.id.clone(), repos.clone());
+            }
+            let snapshot = {
+                let holder = lock(&state.holder);
+                holder
+                    .repos_cache
+                    .get(&entry.id)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            // 缓存顺序：先入库（repo_cache 表）→ 再同步 Redis / Valkey → 再推送前端。
+            if let Err(e) = state.cache.save(&entry.id, &snapshot).await {
+                tracing::warn!("写入仓库缓存失败：{e:#}");
+            }
+            let sanitized = sanitize_repos(&repos);
+            state.hub.emit(
+                EV_REPOS_LOADED,
+                &crate::events::ReposLoadedEvent {
+                    platform_id: entry.id.clone(),
+                    repos: sanitized.clone(),
+                },
+            );
+            Ok(sanitized)
+        }
+        Err(e) => {
+            let msg = format!("拉取仓库失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+/// 拉取仓库列表（Web 端异步任务包装）。
 pub fn spawn_refresh_repos(state: SharedState, platform_id: String) {
     tokio::spawn(async move {
-        let entry = match source_context(&state) {
-            Ok(entry) if entry.id == platform_id => entry,
-            Ok(_) => return, // 选中平台已切换，过期请求直接丢弃
+        // 选中平台已切换，过期请求直接丢弃（保持原语义）。
+        match source_context(&state) {
+            Ok(entry) if entry.id == platform_id => {}
+            Ok(_) => return,
             Err(msg) => {
                 emit_result(&state, false, msg);
                 return;
             }
-        };
-        let result = match providers::for_entry(&entry) {
-            Ok(provider) => rate_limited!(&state, || provider.fetch_repos()).await,
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(repos) => {
-                {
-                    let mut holder = lock(&state.holder);
-                    holder.repos_cache.insert(entry.id.clone(), repos.clone());
-                }
-                let snapshot = {
-                    let holder = lock(&state.holder);
-                    holder
-                        .repos_cache
-                        .get(&entry.id)
-                        .cloned()
-                        .unwrap_or_default()
-                };
-                // 缓存顺序：先入库（repo_cache 表）→ 再同步 Redis / Valkey → 再推送前端。
-                if let Err(e) = state.cache.save(&entry.id, &snapshot).await {
-                    tracing::warn!("写入仓库缓存失败：{e:#}");
-                }
-                state.hub.emit(
-                    EV_REPOS_LOADED,
-                    &crate::events::ReposLoadedEvent {
-                        platform_id: entry.id.clone(),
-                        repos: sanitize_repos(&repos),
-                    },
-                );
-            }
-            Err(e) => emit_result(&state, false, format!("拉取仓库失败：{e}")),
         }
+        let _ = execute_refresh_repos(&state, Some(&platform_id)).await;
     });
 }
 
 /// 拉取单仓库详情，推送 `repo-details-loaded`。
+pub async fn execute_fetch_details(
+    state: &SharedState,
+    platform_id: Option<&str>,
+    owner: &str,
+    name: &str,
+) -> Result<RepoDetails, String> {
+    let entry = match source_context_for(state, platform_id) {
+        Ok(entry) => entry,
+        Err(msg) => {
+            emit_result(state, false, msg.clone());
+            return Err(msg);
+        }
+    };
+    let result = match providers::for_entry(&entry) {
+        Ok(provider) => rate_limited!(state, || provider.get_repo_details(owner, name)).await,
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(details) => {
+            state.hub.emit(
+                EV_REPO_DETAILS_LOADED,
+                &crate::events::RepoDetailsLoadedEvent {
+                    platform_id: entry.id.clone(),
+                    details: details.clone(),
+                },
+            );
+            Ok(details)
+        }
+        Err(e) => {
+            let msg = format!("获取仓库详情失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+/// 拉取单仓库详情（Web 端异步任务包装）。
 pub fn spawn_fetch_details(state: SharedState, owner: String, name: String) {
     tokio::spawn(async move {
-        let entry = match source_context(&state) {
-            Ok(ctx) => ctx,
-            Err(msg) => {
-                emit_result(&state, false, msg);
-                return;
-            }
-        };
-        let result = match providers::for_entry(&entry) {
-            Ok(provider) => {
-                rate_limited!(&state, || provider.get_repo_details(&owner, &name)).await
-            }
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(details) => {
-                state.hub.emit(
-                    EV_REPO_DETAILS_LOADED,
-                    &crate::events::RepoDetailsLoadedEvent {
-                        platform_id: entry.id.clone(),
-                        details,
-                    },
-                );
-            }
-            Err(e) => emit_result(&state, false, format!("获取仓库详情失败：{e}")),
-        }
+        let _ = execute_fetch_details(&state, None, &owner, &name).await;
     });
 }
 
 /// 仓库信息「保存」：推送元数据到上游，成功后拉取最新详情同步列表行并落盘。
+pub async fn execute_update_repo(
+    state: &SharedState,
+    platform_id: Option<&str>,
+    owner: &str,
+    name: &str,
+    update: RepoMetadataUpdate,
+) -> Result<RepoDetails, String> {
+    let entry = match source_context_for(state, platform_id) {
+        Ok(entry) => entry,
+        Err(msg) => {
+            emit_result(state, false, msg.clone());
+            return Err(msg);
+        }
+    };
+    let result = async {
+        let provider = providers::for_entry(&entry)?;
+        rate_limited!(state, || provider.update_repo_metadata(
+            owner,
+            name,
+            update.clone()
+        ))
+        .await?;
+        rate_limited!(state, || provider.get_repo_details(owner, name)).await
+    }
+    .await;
+    match result {
+        Ok(details) => {
+            {
+                let mut holder = lock(&state.holder);
+                // 身份字段（owner/name/full_name）不变，仅同步内容字段。
+                if let Some(repos) = holder.repos_cache.get_mut(&entry.id)
+                    && let Some(row) = repos
+                        .iter_mut()
+                        .find(|r| r.owner == details.owner && r.name == details.name)
+                {
+                    row.description = details.description.clone();
+                    row.website = details.website.clone();
+                    row.private = details.private;
+                    row.updated_at = details.updated_at.clone();
+                }
+            }
+            let snapshot = {
+                let holder = lock(&state.holder);
+                holder
+                    .repos_cache
+                    .get(&entry.id)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            if let Err(e) = state.cache.save(&entry.id, &snapshot).await {
+                tracing::warn!("写入仓库缓存失败：{e:#}");
+            }
+            state.hub.emit(
+                EV_REPO_UPDATED,
+                &crate::events::RepoUpdatedEvent {
+                    platform_id: entry.id.clone(),
+                    details: details.clone(),
+                },
+            );
+            emit_result(
+                state,
+                true,
+                format!(
+                    "仓库 {}/{}/ 已更新到平台并同步",
+                    details.owner, details.name
+                )
+                .trim_end_matches('/')
+                .to_string(),
+            );
+            Ok(details)
+        }
+        Err(e) => {
+            let msg = format!("更新仓库 {owner}/{name} 失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+/// 仓库信息「保存」（Web 端异步任务包装）。
 pub fn spawn_update_repo(
     state: SharedState,
     owner: String,
@@ -175,145 +360,132 @@ pub fn spawn_update_repo(
     update: RepoMetadataUpdate,
 ) {
     tokio::spawn(async move {
-        let entry = match source_context(&state) {
-            Ok(ctx) => ctx,
-            Err(msg) => {
-                emit_result(&state, false, msg);
-                return;
-            }
-        };
-        let result = async {
-            let provider = providers::for_entry(&entry)?;
-            rate_limited!(&state, || provider.update_repo_metadata(
-                &owner,
-                &name,
-                update.clone()
-            ))
-            .await?;
-            rate_limited!(&state, || provider.get_repo_details(&owner, &name)).await
+        let _ = execute_update_repo(&state, None, &owner, &name, update).await;
+    });
+}
+
+/// 删除远端仓库：调用方须先经 [`try_begin_delete`] 置位互斥标志（所有出口在此复位）。
+/// 成功后内存删行 → 仓库缓存落库；写盘失败回滚内存并提示。
+pub async fn execute_delete_repo(
+    state: &SharedState,
+    platform_id: Option<&str>,
+    owner: &str,
+    name: &str,
+) -> Result<(), String> {
+    let entry = match source_context_for(state, platform_id) {
+        Ok(entry) => entry,
+        Err(msg) => {
+            lock(&state.holder).repo_deleting = false;
+            emit_result(state, false, msg.clone());
+            return Err(msg);
         }
-        .await;
-        match result {
-            Ok(details) => {
-                {
-                    let mut holder = lock(&state.holder);
-                    // 身份字段（owner/name/full_name）不变，仅同步内容字段。
-                    if let Some(repos) = holder.repos_cache.get_mut(&entry.id)
-                        && let Some(row) = repos
-                            .iter_mut()
-                            .find(|r| r.owner == details.owner && r.name == details.name)
-                    {
-                        row.description = details.description.clone();
-                        row.website = details.website.clone();
-                        row.private = details.private;
-                        row.updated_at = details.updated_at.clone();
-                    }
+    };
+    let result = match providers::for_entry(&entry) {
+        Ok(provider) => rate_limited!(state, || provider.delete_repo(owner, name)).await,
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(()) => {
+            let platform_id = entry.id.clone();
+            // 内存里先删，并留下回滚用的旧值：远端已销毁，本地缓存必须与库一致。
+            let (prev_repos, new_repos) = {
+                let mut holder = lock(&state.holder);
+                let prev_repos = holder.repos_cache.get(&platform_id).cloned();
+                let mut new_repos = prev_repos.clone();
+                if let Some(repos) = new_repos.as_mut() {
+                    repos.retain(|r| !(r.owner == owner && r.name == name));
                 }
-                let snapshot = {
-                    let holder = lock(&state.holder);
+                if let Some(repos) = &new_repos {
                     holder
                         .repos_cache
-                        .get(&entry.id)
-                        .cloned()
-                        .unwrap_or_default()
-                };
-                if let Err(e) = state.cache.save(&entry.id, &snapshot).await {
-                    tracing::warn!("写入仓库缓存失败：{e:#}");
+                        .insert(platform_id.clone(), repos.clone());
                 }
-                state.hub.emit(
-                    EV_REPO_UPDATED,
-                    &crate::events::RepoUpdatedEvent {
-                        platform_id: entry.id.clone(),
-                        details: details.clone(),
-                    },
-                );
-                emit_result(
-                    &state,
-                    true,
-                    format!(
-                        "仓库 {}/{}/ 已更新到平台并同步",
-                        details.owner, details.name
-                    )
-                    .trim_end_matches('/')
-                    .to_string(),
-                );
+                (prev_repos, new_repos)
+            };
+            if let Some(repos) = &new_repos
+                && let Err(e) = state.cache.save(&platform_id, repos).await
+            {
+                // 回滚内存改动并如实报出失败（远端确实已删除）。
+                {
+                    let mut holder = lock(&state.holder);
+                    if let Some(repos) = prev_repos {
+                        holder.repos_cache.insert(platform_id, repos);
+                    }
+                    holder.repo_deleting = false;
+                }
+                let msg = format!("仓库 {owner}/{name} 已删除，但本地列表写入失败：{e:#}");
+                emit_result(state, false, msg.clone());
+                return Err(msg);
             }
-            Err(e) => emit_result(&state, false, format!("更新仓库 {owner}/{name} 失败：{e}")),
+            lock(&state.holder).repo_deleting = false;
+            state.hub.emit(
+                EV_REPO_DELETED,
+                &crate::events::RepoDeletedEvent {
+                    platform_id,
+                    owner: owner.to_string(),
+                    name: name.to_string(),
+                },
+            );
+            emit_result(state, true, format!("已删除仓库 {owner}/{name}"));
+            Ok(())
         }
-    });
+        Err(e) => {
+            lock(&state.holder).repo_deleting = false;
+            let msg = format!("删除仓库 {owner}/{name} 失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    }
 }
 
-/// 删除远端仓库：成功后内存删行 → 仓库缓存落库；写盘失败回滚内存并提示。
+/// 删除远端仓库（Web 端异步任务包装；互斥标志已由 handler 经 [`try_begin_delete`] 置位）。
 pub fn spawn_delete_repo(state: SharedState, owner: String, name: String) {
     tokio::spawn(async move {
-        let entry = match source_context(&state) {
-            Ok(ctx) => ctx,
-            Err(msg) => {
-                lock(&state.holder).repo_deleting = false;
-                emit_result(&state, false, msg);
-                return;
-            }
-        };
-        let result = match providers::for_entry(&entry) {
-            Ok(provider) => rate_limited!(&state, || provider.delete_repo(&owner, &name)).await,
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(()) => {
-                let platform_id = entry.id.clone();
-                // 内存里先删，并留下回滚用的旧值：远端已销毁，本地缓存必须与库一致。
-                let (prev_repos, new_repos) = {
-                    let mut holder = lock(&state.holder);
-                    let prev_repos = holder.repos_cache.get(&platform_id).cloned();
-                    let mut new_repos = prev_repos.clone();
-                    if let Some(repos) = new_repos.as_mut() {
-                        repos.retain(|r| !(r.owner == owner && r.name == name));
-                    }
-                    if let Some(repos) = &new_repos {
-                        holder
-                            .repos_cache
-                            .insert(platform_id.clone(), repos.clone());
-                    }
-                    (prev_repos, new_repos)
-                };
-                if let Some(repos) = &new_repos
-                    && let Err(e) = state.cache.save(&platform_id, repos).await
-                {
-                    // 回滚内存改动并如实报出失败（远端确实已删除）。
-                    {
-                        let mut holder = lock(&state.holder);
-                        if let Some(repos) = prev_repos {
-                            holder.repos_cache.insert(platform_id, repos);
-                        }
-                        holder.repo_deleting = false;
-                    }
-                    emit_result(
-                        &state,
-                        false,
-                        format!("仓库 {owner}/{name} 已删除，但本地列表写入失败：{e:#}"),
-                    );
-                    return;
-                }
-                lock(&state.holder).repo_deleting = false;
-                state.hub.emit(
-                    EV_REPO_DELETED,
-                    &crate::events::RepoDeletedEvent {
-                        platform_id,
-                        owner: owner.clone(),
-                        name: name.clone(),
-                    },
-                );
-                emit_result(&state, true, format!("已删除仓库 {owner}/{name}"));
-            }
-            Err(e) => {
-                lock(&state.holder).repo_deleting = false;
-                emit_result(&state, false, format!("删除仓库 {owner}/{name} 失败：{e}"));
-            }
-        }
+        let _ = execute_delete_repo(&state, None, &owner, &name).await;
     });
 }
 
-/// 拉取推送镜像列表（打开弹窗 / 增删后的收尾刷新共用）。
+/// 拉取推送镜像列表（指定平台条目）：成功后回写缓存、落库并推送 `mirrors-loaded`。
+async fn execute_list_mirrors_for_entry(
+    state: &SharedState,
+    entry: &PlatformEntry,
+    owner: &str,
+    repo_path: &str,
+    source: MirrorRefreshSource,
+) -> Result<Vec<PushMirrorInfo>, String> {
+    if !providers::supports_push_mirrors(entry.platform_type) {
+        return Err("当前平台不支持推送镜像".to_string());
+    }
+    let mirrors = match providers::for_entry(entry) {
+        Ok(provider) => rate_limited!(state, || provider.list_push_mirrors(owner, repo_path)).await,
+        Err(e) => Err(e),
+    }
+    .map_err(|e| format!("拉取推送镜像失败：{e}"))?;
+    emit_mirrors_loaded(
+        state,
+        entry.id.clone(),
+        owner.to_string(),
+        repo_path.to_string(),
+        mirrors.clone(),
+        source,
+    )
+    .await;
+    Ok(sanitize_mirrors(&mirrors))
+}
+
+/// 拉取推送镜像列表（共享执行函数）：`platform_id` 缺省取当前选中平台。
+pub async fn execute_list_mirrors(
+    state: &SharedState,
+    platform_id: Option<&str>,
+    owner: &str,
+    repo_path: &str,
+    source: MirrorRefreshSource,
+) -> Result<Vec<PushMirrorInfo>, String> {
+    let entry = source_context_for(state, platform_id)?;
+    execute_list_mirrors_for_entry(state, &entry, owner, repo_path, source).await
+}
+
+/// 拉取推送镜像列表（Web 端异步任务包装；打开弹窗 / 增删后的收尾刷新共用）。
 pub fn spawn_list_mirrors(
     state: SharedState,
     owner: String,
@@ -331,14 +503,13 @@ pub fn spawn_list_mirrors(
         if !providers::supports_push_mirrors(entry.platform_type) {
             return;
         }
-        let mirrors = match providers::for_entry(&entry) {
-            Ok(provider) => rate_limited!(&state, || provider
-                .list_push_mirrors(&owner, &repo_path))
+        if execute_list_mirrors_for_entry(&state, &entry, &owner, &repo_path, source)
             .await
-            .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
-        emit_mirrors_loaded(&state, entry.id, owner, repo_path, mirrors, source).await;
+            .is_err()
+        {
+            // 原 UI 行为：拉取失败仍以空列表刷新（不清空既有展示）。
+            emit_mirrors_loaded(&state, entry.id, owner, repo_path, Vec::new(), source).await;
+        }
     });
 }
 
@@ -384,32 +555,24 @@ async fn emit_mirrors_loaded(
     );
 }
 
-/// 「添加」推送镜像：组装带凭据 URL → add → 刷新列表（两条事件：结果 + 列表）。
+/// 「添加」推送镜像（共享执行函数）：组装带凭据 URL → add → 刷新列表（两条事件：结果 + 列表）。
+/// 前置校验都在发请求前完成（短临界区），执行中标志在派发前置位、所有出口复位。
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_add_mirror(
-    state: SharedState,
-    target_platform_id: String,
-    path: String,
-    source_owner: String,
-    source_repo: String,
-) {
-    // 前置校验都在发请求前完成（短临界区），执行中标志在派发前置位。
+pub async fn execute_add_mirror(
+    state: &SharedState,
+    platform_id: Option<&str>,
+    target_platform_id: &str,
+    path: &str,
+    source_owner: &str,
+    source_repo: &str,
+) -> Result<MirrorActionOutcome, String> {
     let prepared = {
         let mut holder = lock(&state.holder);
         let prepare: Result<(PlatformEntry, PlatformEntry, String, bool), String> = (|| {
-            let entry = {
-                let pid = holder
-                    .selected_platform_id
-                    .clone()
-                    .ok_or("请先在左侧选择源平台")?;
-                holder
-                    .config
-                    .platforms
-                    .iter()
-                    .find(|p| p.id == pid)
-                    .cloned()
-                    .ok_or("源平台不存在")?
-            };
+            let entry = resolve_source_locked(&holder, platform_id)?;
+            if !providers::supports_push_mirrors(entry.platform_type) {
+                return Err("当前平台不支持推送镜像".to_string());
+            }
             mirror_write_precondition(&entry)?;
             let target = holder
                 .config
@@ -441,7 +604,7 @@ pub fn spawn_add_mirror(
                     ));
                 }
             }
-            let mirror_url = compose_mirror_url(&target, &path);
+            let mirror_url = compose_mirror_url(&target, path);
             // 目标平台未配网页令牌时按强制推送镜像处理（与原批量流程一致）。
             let force = target.web_token.trim().is_empty();
             Ok((entry, target, mirror_url, force))
@@ -449,144 +612,259 @@ pub fn spawn_add_mirror(
         let (entry, target, mirror_url, force) = match prepare {
             Ok(v) => v,
             Err(msg) => {
-                emit_result(&state, false, msg);
-                return;
+                drop(holder);
+                emit_result(state, false, msg.clone());
+                return Err(msg);
             }
         };
         if holder.mirror_applying {
-            // 不静默丢弃：返回错误让前端复位执行中状态（否则前端锁死）。
-            emit_result(&state, false, "已有镜像操作执行中，请稍候");
-            return;
+            drop(holder);
+            let msg = "已有镜像操作执行中，请稍候".to_string();
+            emit_result(state, false, msg.clone());
+            return Err(msg);
         }
         holder.mirror_applying = true;
         (entry, target, mirror_url, force)
     };
     let (entry, target, mirror_url, force) = prepared;
     let target_name = target.name.clone();
-    tokio::spawn(async move {
-        // 增删与列表拉取分离：增删失败时仍尝试拉取真实列表——
-        // 推送列表以拉取结果为准（失败不清空既有展示）；拉取也失败则不推送
-        // mirrors-loaded，前端保持原列表与按钮状态不变。
-        let added = async {
-            let provider = providers::for_entry(&entry)?;
-            rate_limited!(&state, || provider.add_push_mirror(
-                &source_owner,
-                &source_repo,
-                &mirror_url,
-                force
-            ))
-            .await
-        }
+    // 增删与列表拉取分离：增删失败时仍尝试拉取真实列表——
+    // 推送列表以拉取结果为准（失败不清空既有展示）；拉取也失败则不推送
+    // mirrors-loaded，前端保持原列表与按钮状态不变。
+    let added = async {
+        let provider = providers::for_entry(&entry)?;
+        rate_limited!(state, || provider.add_push_mirror(
+            source_owner,
+            source_repo,
+            &mirror_url,
+            force
+        ))
+        .await
+    }
+    .await;
+    let mirrors = async {
+        let provider = providers::for_entry(&entry)?;
+        rate_limited!(state, || provider
+            .list_push_mirrors(source_owner, source_repo))
+        .await
+    }
+    .await;
+    let mut latest = None;
+    if let Ok(mirrors) = mirrors {
+        emit_mirrors_loaded(
+            state,
+            entry.id.clone(),
+            source_owner.to_string(),
+            source_repo.to_string(),
+            mirrors.clone(),
+            MirrorRefreshSource::Action,
+        )
         .await;
-        let mirrors = async {
-            let provider = providers::for_entry(&entry)?;
-            rate_limited!(&state, || provider
-                .list_push_mirrors(&source_owner, &source_repo))
-            .await
+        latest = Some(sanitize_mirrors(&mirrors));
+    }
+    let outcome = match added {
+        Ok(()) => {
+            let message = format!("已添加 {target_name} 的推送镜像");
+            emit_result(state, true, message.clone());
+            Ok(MirrorActionOutcome {
+                message,
+                mirrors: latest,
+            })
         }
-        .await;
-        if let Ok(mirrors) = mirrors {
-            emit_mirrors_loaded(
-                &state,
-                entry.id.clone(),
-                source_owner.clone(),
-                source_repo.clone(),
-                mirrors,
-                MirrorRefreshSource::Action,
-            )
-            .await;
+        Err(e) => {
+            let msg = format!("创建 {target_name} 镜像失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
         }
-        match added {
-            Ok(()) => emit_result(&state, true, format!("已添加 {target_name} 的推送镜像")),
-            Err(e) => emit_result(&state, false, format!("创建 {target_name} 镜像失败：{e}")),
-        }
-        // 操作结束（无论成败）：复位后端执行中标志，否则下一次操作被静默拦截、前端永久锁死。
-        lock(&state.holder).mirror_applying = false;
-    });
+    };
+    // 操作结束（无论成败）：复位后端执行中标志，否则下一次操作被静默拦截、前端永久锁死。
+    lock(&state.holder).mirror_applying = false;
+    outcome
 }
 
-/// 「移除」推送镜像：delete（按镜像 ref）→ 刷新列表。
-pub fn spawn_remove_mirror(
+/// 「添加」推送镜像（Web 端异步任务包装）。
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_add_mirror(
     state: SharedState,
-    mirror_ref: String,
+    target_platform_id: String,
+    path: String,
     source_owner: String,
     source_repo: String,
 ) {
+    tokio::spawn(async move {
+        let _ = execute_add_mirror(
+            &state,
+            None,
+            &target_platform_id,
+            &path,
+            &source_owner,
+            &source_repo,
+        )
+        .await;
+    });
+}
+
+/// 「移除」推送镜像（共享执行函数）：delete（按镜像 ref）→ 刷新列表。
+pub async fn execute_remove_mirror(
+    state: &SharedState,
+    platform_id: Option<&str>,
+    mirror_ref: &str,
+    source_owner: &str,
+    source_repo: &str,
+) -> Result<MirrorActionOutcome, String> {
     let entry = {
         let mut holder = lock(&state.holder);
         if holder.mirror_applying {
-            // 不静默丢弃：返回错误让前端复位执行中状态（否则前端锁死）。
-            emit_result(&state, false, "已有镜像操作执行中，请稍候");
-            return;
+            drop(holder);
+            let msg = "已有镜像操作执行中，请稍候".to_string();
+            emit_result(state, false, msg.clone());
+            return Err(msg);
         }
         holder.mirror_applying = true;
         let ctx: Result<PlatformEntry, String> = (|| {
-            let pid = holder
-                .selected_platform_id
-                .clone()
-                .ok_or("请先在左侧选择源平台")?;
-            let entry = holder
-                .config
-                .platforms
-                .iter()
-                .find(|p| p.id == pid)
-                .cloned()
-                .ok_or("源平台不存在")?;
+            let entry = resolve_source_locked(&holder, platform_id)?;
+            if !providers::supports_push_mirrors(entry.platform_type) {
+                return Err("当前平台不支持推送镜像".to_string());
+            }
             mirror_write_precondition(&entry)?;
             Ok(entry)
         })();
         match ctx {
             Ok(v) => v,
             Err(msg) => {
-                lock(&state.holder).mirror_applying = false;
-                emit_result(&state, false, msg);
-                return;
+                holder.mirror_applying = false;
+                drop(holder);
+                emit_result(state, false, msg.clone());
+                return Err(msg);
             }
         }
     };
+    // 增删与列表拉取分离：删除失败时仍尝试拉取真实列表——
+    // 推送列表以拉取结果为准（失败不清空既有展示）；拉取也失败则不推送
+    // mirrors-loaded，前端保持原列表与「移除」按钮状态不变。
+    let removed = async {
+        let provider = providers::for_entry(&entry)?;
+        rate_limited!(state, || provider.delete_push_mirror(
+            source_owner,
+            source_repo,
+            mirror_ref
+        ))
+        .await
+    }
+    .await;
+    let mirrors = async {
+        let provider = providers::for_entry(&entry)?;
+        rate_limited!(state, || provider
+            .list_push_mirrors(source_owner, source_repo))
+        .await
+    }
+    .await;
+    let mut latest = None;
+    if let Ok(mirrors) = mirrors {
+        emit_mirrors_loaded(
+            state,
+            entry.id.clone(),
+            source_owner.to_string(),
+            source_repo.to_string(),
+            mirrors.clone(),
+            MirrorRefreshSource::Action,
+        )
+        .await;
+        latest = Some(sanitize_mirrors(&mirrors));
+    }
+    let outcome = match removed {
+        Ok(()) => {
+            let message = "已移除该目标平台的推送镜像".to_string();
+            emit_result(state, true, message.clone());
+            Ok(MirrorActionOutcome {
+                message,
+                mirrors: latest,
+            })
+        }
+        Err(e) => {
+            let msg = format!("删除镜像失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    };
+    // 操作结束（无论成败）：复位后端执行中标志，否则下一次操作被静默拦截、前端永久锁死。
+    lock(&state.holder).mirror_applying = false;
+    outcome
+}
+
+/// 「移除」推送镜像（Web 端异步任务包装）。
+pub fn spawn_remove_mirror(
+    state: SharedState,
+    mirror_ref: String,
+    source_owner: String,
+    source_repo: String,
+) {
     tokio::spawn(async move {
-        // 增删与列表拉取分离：删除失败时仍尝试拉取真实列表——
-        // 推送列表以拉取结果为准（失败不清空既有展示）；拉取也失败则不推送
-        // mirrors-loaded，前端保持原列表与「移除」按钮状态不变。
-        let removed = async {
-            let provider = providers::for_entry(&entry)?;
-            rate_limited!(&state, || provider.delete_push_mirror(
-                &source_owner,
-                &source_repo,
-                mirror_ref.as_str()
-            ))
-            .await
-        }
-        .await;
-        let mirrors = async {
-            let provider = providers::for_entry(&entry)?;
-            rate_limited!(&state, || provider
-                .list_push_mirrors(&source_owner, &source_repo))
-            .await
-        }
-        .await;
-        if let Ok(mirrors) = mirrors {
-            emit_mirrors_loaded(
-                &state,
-                entry.id.clone(),
-                source_owner.clone(),
-                source_repo.clone(),
-                mirrors,
-                MirrorRefreshSource::Action,
-            )
-            .await;
-        }
-        match removed {
-            Ok(()) => emit_result(&state, true, "已移除该目标平台的推送镜像"),
-            Err(e) => emit_result(&state, false, format!("删除镜像失败：{e}")),
-        }
-        // 操作结束（无论成败）：复位后端执行中标志，否则下一次操作被静默拦截、前端永久锁死。
-        lock(&state.holder).mirror_applying = false;
+        let _ = execute_remove_mirror(&state, None, &mirror_ref, &source_owner, &source_repo).await;
     });
 }
 
 /// 检测目标平台仓库是否存在（镜像区「创建」第一步）：
 /// 不存在时前端打开可见性确认窗，已存在时仅提示且不创建。
+pub async fn execute_check_target_repo(
+    state: &SharedState,
+    target_platform_id: &str,
+    path: &str,
+    description: &str,
+) -> Result<TargetRepoCheckOutcome, String> {
+    let target = {
+        let holder = lock(&state.holder);
+        holder
+            .config
+            .platforms
+            .iter()
+            .find(|p| p.id == target_platform_id)
+            .cloned()
+    };
+    let Some(target) = target else {
+        let msg = "目标平台不存在".to_string();
+        emit_result(state, false, msg.clone());
+        return Err(msg);
+    };
+    let path = logic::normalize_codeup_target_path(&target, path, &target.username);
+    let (owner, repo_name) = logic::split_repo_path(&path, &target.username);
+    let provider = match providers::for_entry(&target) {
+        Ok(provider) => provider,
+        Err(e) => {
+            let msg = e.to_string();
+            emit_result(state, false, msg.clone());
+            return Err(msg);
+        }
+    };
+    match rate_limited!(state, || provider.repo_exists(&owner, &repo_name)).await {
+        Ok(exists) => {
+            state.hub.emit(
+                EV_TARGET_REPO_CHECKED,
+                &crate::events::TargetRepoCheckedEvent {
+                    target_platform_id: target.id.clone(),
+                    path: path.clone(),
+                    exists,
+                    description: description.to_string(),
+                },
+            );
+            Ok(TargetRepoCheckOutcome {
+                target_platform_id: target.id,
+                path,
+                owner,
+                repo_name,
+                exists,
+                description: description.to_string(),
+            })
+        }
+        Err(e) => {
+            let msg = format!("检测仓库 {owner}/{repo_name} 是否存在失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+/// 检测目标平台仓库是否存在（Web 端异步任务包装）。
 pub fn spawn_check_target_repo(
     state: SharedState,
     target_platform_id: String,
@@ -594,52 +872,71 @@ pub fn spawn_check_target_repo(
     description: String,
 ) {
     tokio::spawn(async move {
-        let target = {
-            let holder = lock(&state.holder);
-            match holder
-                .config
-                .platforms
-                .iter()
-                .find(|p| p.id == target_platform_id)
-                .cloned()
-            {
-                Some(t) => t,
-                None => {
-                    emit_result(&state, false, "目标平台不存在");
-                    return;
-                }
-            }
-        };
-        let path = logic::normalize_codeup_target_path(&target, &path, &target.username);
-        let (owner, repo_name) = logic::split_repo_path(&path, &target.username);
-        match providers::for_entry(&target) {
-            Ok(provider) => {
-                match rate_limited!(&state, || provider.repo_exists(&owner, &repo_name)).await {
-                    Ok(exists) => {
-                        state.hub.emit(
-                            EV_TARGET_REPO_CHECKED,
-                            &crate::events::TargetRepoCheckedEvent {
-                                target_platform_id: target.id.clone(),
-                                path,
-                                exists,
-                                description,
-                            },
-                        );
-                    }
-                    Err(e) => emit_result(
-                        &state,
-                        false,
-                        format!("检测仓库 {owner}/{repo_name} 是否存在失败：{e}"),
-                    ),
-                }
-            }
-            Err(e) => emit_result(&state, false, e.to_string()),
-        }
+        let _ = execute_check_target_repo(&state, &target_platform_id, &path, &description).await;
     });
 }
 
 /// 在目标平台创建仓库（确认窗「创建」；owner/repo 从目标路径拆分）。
 /// 建仓载荷必须携带源仓库描述；仅建仓，不设置推送镜像。
+pub async fn execute_create_target_repo(
+    state: &SharedState,
+    target_platform_id: &str,
+    path: &str,
+    private: bool,
+    description: &str,
+) -> Result<CreateRepoOutcome, String> {
+    let target = {
+        let holder = lock(&state.holder);
+        holder
+            .config
+            .platforms
+            .iter()
+            .find(|p| p.id == target_platform_id)
+            .cloned()
+    };
+    let Some(target) = target else {
+        let msg = "目标平台不存在".to_string();
+        emit_result(state, false, msg.clone());
+        return Err(msg);
+    };
+    let path = logic::normalize_codeup_target_path(&target, path, &target.username);
+    let (owner, repo_name) = logic::split_repo_path(&path, &target.username);
+    let provider = match providers::for_entry(&target) {
+        Ok(provider) => provider,
+        Err(e) => {
+            let msg = e.to_string();
+            emit_result(state, false, msg.clone());
+            return Err(msg);
+        }
+    };
+    match rate_limited!(state, || provider.create_repo(
+        &owner,
+        &repo_name,
+        private,
+        description
+    ))
+    .await
+    {
+        Ok(()) => {
+            let message = format!("已在 {} 创建仓库 {owner}/{repo_name}", target.name);
+            emit_result(state, true, message);
+            Ok(CreateRepoOutcome {
+                platform_id: target.id,
+                platform_name: target.name,
+                path,
+                owner,
+                repo_name,
+            })
+        }
+        Err(e) => {
+            let msg = format!("在 {} 创建仓库失败：{e}", target.name);
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+/// 在目标平台创建仓库（Web 端异步任务包装）。
 pub fn spawn_create_target_repo(
     state: SharedState,
     target_platform_id: String,
@@ -648,60 +945,101 @@ pub fn spawn_create_target_repo(
     description: String,
 ) {
     tokio::spawn(async move {
-        let target = {
-            let holder = lock(&state.holder);
-            match holder
-                .config
-                .platforms
-                .iter()
-                .find(|p| p.id == target_platform_id)
-                .cloned()
-            {
-                Some(t) => t,
-                None => {
-                    emit_result(&state, false, "目标平台不存在");
-                    return;
-                }
-            }
-        };
-        let path = logic::normalize_codeup_target_path(&target, &path, &target.username);
-        let (owner, repo_name) = logic::split_repo_path(&path, &target.username);
-        match providers::for_entry(&target) {
-            Ok(provider) => {
-                match rate_limited!(&state, || provider.create_repo(
-                    &owner,
-                    &repo_name,
-                    private,
-                    &description
-                ))
-                .await
-                {
-                    Ok(()) => emit_result(
-                        &state,
-                        true,
-                        format!("已在 {} 创建仓库 {owner}/{repo_name}", target.name),
-                    ),
-                    Err(e) => emit_result(
-                        &state,
-                        false,
-                        format!("在 {} 创建仓库失败：{e}", target.name),
-                    ),
-                }
-            }
-            Err(e) => emit_result(&state, false, e.to_string()),
-        }
+        let _ =
+            execute_create_target_repo(&state, &target_platform_id, &path, private, &description)
+                .await;
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::PlatformType;
+    use crate::models::{PlatformType, RepoMetadataUpdate, RepoSummary};
+    use crate::web::{EventHub, SharedState};
+    use std::sync::Arc;
 
     fn entry(pt: PlatformType, web_token: &str, username: &str) -> PlatformEntry {
         let mut e = PlatformEntry::new("t", username, "https://api.example.com", "", "tk", pt);
         e.web_token = web_token.to_string();
         e
+    }
+
+    fn repo_summary(owner: &str, name: &str, mirrors: Vec<PushMirrorInfo>) -> RepoSummary {
+        RepoSummary {
+            owner: owner.into(),
+            name: name.into(),
+            path: String::new(),
+            full_name: format!("{owner}/{name}"),
+            description: Some("旧描述".into()),
+            website: None,
+            private: false,
+            web_url: None,
+            push_mirrors: mirrors,
+            updated_at: None,
+        }
+    }
+
+    async fn test_state(
+        platforms: Vec<PlatformEntry>,
+        selected: Option<&str>,
+        repos: Vec<(String, Vec<RepoSummary>)>,
+    ) -> SharedState {
+        let dir = std::env::temp_dir().join(format!("mirgit-tasks-{}", uuid::Uuid::new_v4()));
+        let db = crate::db::init_pool(&dir, None)
+            .await
+            .expect("初始化测试库失败");
+        let cache = crate::repo_cache::RepoCache::connect(&db, None)
+            .await
+            .expect("初始化缓存失败");
+        let repos_cache = repos.into_iter().collect();
+        SharedState {
+            holder: Arc::new(Mutex::new(AppStateHolder {
+                config: crate::models::AppConfig {
+                    platforms,
+                    request_timeout_secs: crate::models::DEFAULT_REQUEST_TIMEOUT_SECS,
+                },
+                repos_cache,
+                selected_platform_id: selected.map(str::to_string),
+                repo_deleting: false,
+                mirror_applying: false,
+            })),
+            db,
+            cache,
+            hub: EventHub::new(),
+            mcp_token_env: None,
+            mcp_token_file: None,
+        }
+    }
+
+    fn drain_events(rx: &mut tokio::sync::broadcast::Receiver<String>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            out.push(msg);
+        }
+        out
+    }
+
+    fn has_event(events: &[String], name: &str) -> bool {
+        events.iter().any(|e| e.starts_with(&format!("{name}|")))
+    }
+
+    fn gitea_platform(id: &str, base_url: &str) -> PlatformEntry {
+        let mut p = PlatformEntry::new(
+            id,
+            "alice",
+            base_url,
+            "",
+            "abcdefgh1234",
+            PlatformType::Gitea,
+        );
+        p.id = id.to_string();
+        p
+    }
+
+    fn repo_json(name: &str) -> String {
+        format!(
+            r#"{{"name":"{name}","full_name":"alice/{name}","owner":{{"login":"alice"}},"permissions":{{"admin":true,"push":true,"pull":true}},"description":"新描述","website":"https://example.com","private":true,"updated_at":"2026-01-02T03:04:05Z"}}"#
+        )
     }
 
     #[test]
@@ -715,5 +1053,658 @@ mod tests {
     fn compose_mirror_url_embeds_credentials_and_path() {
         let url = compose_mirror_url(&entry(PlatformType::Gitea, "", "alice"), "org/demo/");
         assert_eq!(url, "https://alice:tk@api.example.com/org/demo.git");
+    }
+
+    #[tokio::test]
+    async fn source_context_for_defaults_to_selected_and_explicit_keeps_selection() {
+        let mut p1 = entry(PlatformType::Gitea, "", "u");
+        p1.id = "p1".into();
+        let mut p2 = entry(PlatformType::GitHub, "", "u");
+        p2.id = "p2".into();
+        let state = test_state(vec![p1, p2], Some("p1"), Vec::new()).await;
+
+        // 缺省取当前选中平台。
+        let selected = source_context_for(&state, None).expect("应取选中平台");
+        assert_eq!(selected.id, "p1");
+
+        // 显式平台返回指定平台且不改变选中态。
+        let explicit = source_context_for(&state, Some("p2")).expect("应取显式平台");
+        assert_eq!(explicit.id, "p2");
+        assert_eq!(
+            lock(&state.holder).selected_platform_id.as_deref(),
+            Some("p1"),
+            "显式平台不得改变选中态"
+        );
+
+        // 无选中平台时缺省报错；显式不存在的平台报「平台不存在」。
+        let state = test_state(Vec::new(), None, Vec::new()).await;
+        assert!(source_context_for(&state, None).is_err());
+        assert_eq!(
+            source_context_for(&state, Some("missing")).unwrap_err(),
+            "平台不存在"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_refresh_repos_explicit_platform_ignores_selected_switch() {
+        let mut server = mockito::Server::new_async().await;
+        let page1 = server
+            .mock("GET", "/api/v1/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=1&limit=50$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!("[{}]", repo_json("alpha")))
+            .expect(1)
+            .create_async()
+            .await;
+        let page2 = server
+            .mock("GET", "/api/v1/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=2&limit=50$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+        let mut p1 = entry(PlatformType::Gitea, "", "u");
+        p1.id = "p1".into();
+        let p2 = gitea_platform("p2", &server.url());
+        let state = test_state(vec![p1, p2], Some("p1"), Vec::new()).await;
+        let mut rx = state.hub.subscribe();
+
+        // 选中平台是 p1，但显式指定 p2：不做过期丢弃、不改变选中态。
+        let repos = execute_refresh_repos(&state, Some("p2"))
+            .await
+            .expect("显式平台刷新应成功");
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].full_name, "alice/alpha");
+        assert_eq!(
+            lock(&state.holder).selected_platform_id.as_deref(),
+            Some("p1")
+        );
+        // 内存缓存与数据库缓存同步更新。
+        assert_eq!(
+            lock(&state.holder).repos_cache["p2"].len(),
+            1,
+            "内存缓存应更新"
+        );
+        let stored = state.cache.load_all().await.expect("读取缓存");
+        assert_eq!(stored["p2"].len(), 1, "数据库缓存应落库");
+        let events = drain_events(&mut rx);
+        assert!(has_event(&events, EV_REPOS_LOADED), "应推送 repos-loaded");
+        page1.assert_async().await;
+        page2.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn execute_refresh_repos_default_reads_selected_platform() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/api/v1/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=1&limit=50$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!("[{}]", repo_json("alpha")))
+            .expect(1)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/api/v1/user/repos")
+            .match_query(mockito::Matcher::Regex("^page=2&limit=50$".into()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        let repos = execute_refresh_repos(&state, None)
+            .await
+            .expect("缺省选中平台刷新应成功");
+        assert_eq!(repos.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn execute_update_repo_updates_cache_and_emits_events() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("PATCH", "/api/v1/repos/alice/demo")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("demo"))
+            .expect(1)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/api/v1/repos/alice/demo")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("demo"))
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(
+            vec![p1],
+            Some("p1"),
+            vec![("p1".into(), vec![repo_summary("alice", "demo", Vec::new())])],
+        )
+        .await;
+        let mut rx = state.hub.subscribe();
+
+        let details = execute_update_repo(
+            &state,
+            Some("p1"),
+            "alice",
+            "demo",
+            RepoMetadataUpdate {
+                description: Some("新描述".into()),
+                website: Some("https://example.com".into()),
+                private: true,
+            },
+        )
+        .await
+        .expect("更新应成功");
+        assert_eq!(details.description.as_deref(), Some("新描述"));
+        let (cached_description, cached_private) = {
+            let holder = lock(&state.holder);
+            let cached = &holder.repos_cache["p1"][0];
+            (cached.description.clone(), cached.private)
+        };
+        assert_eq!(cached_description.as_deref(), Some("新描述"));
+        assert!(cached_private);
+        let stored = state.cache.load_all().await.expect("读取缓存");
+        assert_eq!(
+            stored["p1"][0].description.as_deref(),
+            Some("新描述"),
+            "数据库缓存应同步"
+        );
+        let events = drain_events(&mut rx);
+        assert!(has_event(&events, EV_REPO_UPDATED), "应推送 repo-updated");
+        assert!(has_event(&events, EV_OPERATION_RESULT), "应推送操作结果");
+    }
+
+    #[tokio::test]
+    async fn execute_update_repo_failure_emits_error_result() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("PATCH", "/api/v1/repos/alice/demo")
+            .with_status(500)
+            .with_body("boom")
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        let mut rx = state.hub.subscribe();
+
+        let err = execute_update_repo(
+            &state,
+            Some("p1"),
+            "alice",
+            "demo",
+            RepoMetadataUpdate {
+                description: None,
+                website: None,
+                private: false,
+            },
+        )
+        .await
+        .expect_err("平台失败应上抛");
+        assert!(err.contains("更新仓库 alice/demo 失败"), "{err}");
+        let events = drain_events(&mut rx);
+        let result_event = events
+            .iter()
+            .find(|e| e.starts_with(&format!("{EV_OPERATION_RESULT}|")))
+            .expect("应推送 operation-result");
+        assert!(result_event.contains("\"ok\":false"), "{result_event}");
+    }
+
+    #[tokio::test]
+    async fn try_begin_delete_rejects_when_in_progress() {
+        let state = test_state(Vec::new(), None, Vec::new()).await;
+        assert!(try_begin_delete(&state).is_ok());
+        assert!(lock(&state.holder).repo_deleting);
+        assert_eq!(
+            try_begin_delete(&state).unwrap_err(),
+            "仓库删除进行中",
+            "互斥标志置位后再次删除应被拒"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_delete_repo_success_updates_cache_and_resets_flag() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("DELETE", "/api/v1/repos/alice/demo")
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(
+            vec![p1],
+            Some("p1"),
+            vec![("p1".into(), vec![repo_summary("alice", "demo", Vec::new())])],
+        )
+        .await;
+        try_begin_delete(&state).expect("置位互斥标志");
+        let mut rx = state.hub.subscribe();
+
+        execute_delete_repo(&state, Some("p1"), "alice", "demo")
+            .await
+            .expect("删除应成功");
+        assert!(!lock(&state.holder).repo_deleting, "成功后应复位互斥标志");
+        assert!(
+            lock(&state.holder).repos_cache["p1"].is_empty(),
+            "缓存应移除已删仓库"
+        );
+        let stored = state.cache.load_all().await.expect("读取缓存");
+        assert!(stored["p1"].is_empty(), "数据库缓存应同步");
+        let events = drain_events(&mut rx);
+        assert!(has_event(&events, EV_REPO_DELETED), "应推送 repo-deleted");
+        assert!(has_event(&events, EV_OPERATION_RESULT), "应推送操作结果");
+    }
+
+    #[tokio::test]
+    async fn execute_delete_repo_failure_resets_flag() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("DELETE", "/api/v1/repos/alice/demo")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"not allowed"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        try_begin_delete(&state).expect("置位互斥标志");
+        let mut rx = state.hub.subscribe();
+
+        let err = execute_delete_repo(&state, Some("p1"), "alice", "demo")
+            .await
+            .expect_err("平台拒绝应上抛");
+        assert!(err.contains("删除仓库 alice/demo 失败"), "{err}");
+        assert!(!lock(&state.holder).repo_deleting, "失败出口应复位互斥标志");
+        let events = drain_events(&mut rx);
+        assert!(has_event(&events, EV_OPERATION_RESULT));
+    }
+
+    #[tokio::test]
+    async fn execute_list_mirrors_unsupported_platform_returns_error() {
+        let mut p1 = entry(PlatformType::GitHub, "", "u");
+        p1.id = "p1".into();
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        let err = execute_list_mirrors(
+            &state,
+            Some("p1"),
+            "alice",
+            "demo",
+            MirrorRefreshSource::List,
+        )
+        .await
+        .expect_err("GitHub 不支持推送镜像");
+        assert_eq!(err, "当前平台不支持推送镜像");
+    }
+
+    #[tokio::test]
+    async fn execute_list_mirrors_success_sanitizes_credentials_and_updates_cache() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/api/v1/repos/alice/demo/push_mirrors")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"[{"remote_name":"remote1","remote_address":"https://user:SECRET@host/owner/repo.git","sync_on_commit":true}]"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(
+            vec![p1],
+            Some("p1"),
+            vec![("p1".into(), vec![repo_summary("alice", "demo", Vec::new())])],
+        )
+        .await;
+        let mut rx = state.hub.subscribe();
+
+        let mirrors = execute_list_mirrors(
+            &state,
+            Some("p1"),
+            "alice",
+            "demo",
+            MirrorRefreshSource::List,
+        )
+        .await
+        .expect("拉取应成功");
+        assert_eq!(mirrors.len(), 1);
+        assert!(
+            !mirrors[0].url.contains("SECRET"),
+            "工具返回应剥除凭据：{}",
+            mirrors[0].url
+        );
+        let events = drain_events(&mut rx);
+        let mirror_event = events
+            .iter()
+            .find(|e| e.starts_with(&format!("{EV_MIRRORS_LOADED}|")))
+            .expect("应推送 mirrors-loaded");
+        assert!(!mirror_event.contains("SECRET"), "事件载荷应脱敏");
+        assert_eq!(
+            lock(&state.holder).repos_cache["p1"][0].push_mirrors.len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_add_mirror_preconditions_reject_without_requests() {
+        // AtomGit 缺网页令牌。
+        let mut atomgit = entry(PlatformType::AtomGit, "  ", "u");
+        atomgit.id = "atom".into();
+        let mut target = entry(PlatformType::Gitea, "", "bob");
+        target.id = "target".into();
+        let state = test_state(vec![atomgit, target.clone()], Some("atom"), Vec::new()).await;
+        let err = execute_add_mirror(&state, Some("atom"), "target", "org/demo", "alice", "demo")
+            .await
+            .expect_err("AtomGit 缺网页令牌应被拒");
+        assert!(err.contains("网页令牌"), "{err}");
+        assert!(!lock(&state.holder).mirror_applying, "前置失败不应置位标志");
+
+        // 目标平台凭据不完整。
+        let mut src = entry(PlatformType::Gitea, "", "alice");
+        src.id = "src".into();
+        let mut empty_target = entry(PlatformType::Gitea, "", "");
+        empty_target.id = "empty".into();
+        empty_target.token.clear();
+        let state = test_state(vec![src.clone(), empty_target], Some("src"), Vec::new()).await;
+        let err = execute_add_mirror(&state, Some("src"), "empty", "org/demo", "alice", "demo")
+            .await
+            .expect_err("目标平台缺凭据应被拒");
+        assert!(!err.is_empty());
+
+        // AtomGit 单仓镜像总量上限。
+        let mut atomgit = entry(PlatformType::AtomGit, "web-tk", "u");
+        atomgit.id = "atom".into();
+        let mut target = entry(PlatformType::Gitea, "", "bob");
+        target.id = "target".into();
+        let full_mirrors = vec![
+            PushMirrorInfo {
+                id: 1,
+                url: "https://host/a/b.git".into(),
+                force: false,
+                is_private: false,
+                number_of_failures: 0,
+                created_at: None,
+                last_update_at: None,
+                remote_name: None,
+            };
+            5
+        ];
+        let state = test_state(
+            vec![atomgit, target.clone()],
+            Some("atom"),
+            vec![(
+                "atom".into(),
+                vec![repo_summary("alice", "demo", full_mirrors)],
+            )],
+        )
+        .await;
+        let err = execute_add_mirror(&state, Some("atom"), "target", "org/demo", "alice", "demo")
+            .await
+            .expect_err("达到 5 条上限应被拒");
+        assert!(err.contains("已达平台上限"), "{err}");
+
+        // 镜像操作互斥。
+        let state = test_state(vec![src.clone(), target], Some("src"), Vec::new()).await;
+        lock(&state.holder).mirror_applying = true;
+        let err = execute_add_mirror(&state, Some("src"), "target", "org/demo", "alice", "demo")
+            .await
+            .expect_err("互斥中应被拒");
+        assert_eq!(err, "已有镜像操作执行中，请稍候");
+        assert!(
+            lock(&state.holder).mirror_applying,
+            "互斥拒绝不应复位既有标志"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_add_mirror_success_updates_cache_and_resets_flag() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/api/v1/repos/alice/demo/push_mirrors")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "remote_address": "https://target.example.com/org/demo.git",
+                "remote_username": "bob",
+                "remote_password": "target-token",
+                "interval": "0",
+                "sync_on_commit": true,
+            })))
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"remote_name":"remote1"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/api/v1/repos/alice/demo/push_mirrors")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"[{"remote_name":"remote1","remote_address":"https://bob:SECRET@target.example.com/org/demo.git","sync_on_commit":true}]"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let src = gitea_platform("src", &server.url());
+        let mut target = PlatformEntry::new(
+            "Target",
+            "bob",
+            "https://target.example.com/api/v1",
+            "",
+            "target-token",
+            PlatformType::Gitea,
+        );
+        target.id = "target".into();
+        let state = test_state(
+            vec![src, target],
+            Some("src"),
+            vec![(
+                "src".into(),
+                vec![repo_summary("alice", "demo", Vec::new())],
+            )],
+        )
+        .await;
+        let mut rx = state.hub.subscribe();
+
+        let outcome =
+            execute_add_mirror(&state, Some("src"), "target", "org/demo", "alice", "demo")
+                .await
+                .expect("添加镜像应成功");
+        assert!(outcome.message.contains("已添加"), "{}", outcome.message);
+        let latest = outcome.mirrors.expect("应返回刷新后的镜像列表");
+        assert_eq!(latest.len(), 1);
+        assert!(
+            !latest[0].url.contains("SECRET"),
+            "返回列表应脱敏：{}",
+            latest[0].url
+        );
+        assert!(!lock(&state.holder).mirror_applying, "成功后应复位标志");
+        assert_eq!(
+            lock(&state.holder).repos_cache["src"][0].push_mirrors.len(),
+            1
+        );
+        let events = drain_events(&mut rx);
+        assert!(has_event(&events, EV_MIRRORS_LOADED));
+        assert!(has_event(&events, EV_OPERATION_RESULT));
+        let all = events.join("\n");
+        assert!(!all.contains("target-token"), "事件不得泄露目标凭据");
+    }
+
+    #[tokio::test]
+    async fn execute_add_mirror_failure_resets_flag() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/api/v1/repos/alice/demo/push_mirrors")
+            .with_status(500)
+            .with_body("boom")
+            .expect(1)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/api/v1/repos/alice/demo/push_mirrors")
+            .with_status(500)
+            .expect(1)
+            .create_async()
+            .await;
+        let src = gitea_platform("src", &server.url());
+        let mut target = PlatformEntry::new(
+            "Target",
+            "bob",
+            "https://target.example.com/api/v1",
+            "",
+            "target-token",
+            PlatformType::Gitea,
+        );
+        target.id = "target".into();
+        let state = test_state(vec![src, target], Some("src"), Vec::new()).await;
+
+        let err = execute_add_mirror(&state, Some("src"), "target", "org/demo", "alice", "demo")
+            .await
+            .expect_err("创建失败应上抛");
+        assert!(err.contains("创建 Target 镜像失败"), "{err}");
+        assert!(!lock(&state.holder).mirror_applying, "失败出口应复位标志");
+    }
+
+    #[tokio::test]
+    async fn execute_remove_mirror_mutex_success_and_failure_reset() {
+        let mut server = mockito::Server::new_async().await;
+        let delete = server
+            .mock("DELETE", "/api/v1/repos/alice/demo/push_mirrors/remote1")
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+        let list = server
+            .mock("GET", "/api/v1/repos/alice/demo/push_mirrors")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+        let src = gitea_platform("src", &server.url());
+        let state = test_state(
+            vec![src],
+            Some("src"),
+            vec![(
+                "src".into(),
+                vec![repo_summary("alice", "demo", Vec::new())],
+            )],
+        )
+        .await;
+
+        // 互斥中直接拒绝。
+        lock(&state.holder).mirror_applying = true;
+        let err = execute_remove_mirror(&state, Some("src"), "remote1", "alice", "demo")
+            .await
+            .expect_err("互斥中应被拒");
+        assert_eq!(err, "已有镜像操作执行中，请稍候");
+        lock(&state.holder).mirror_applying = false;
+
+        let outcome = execute_remove_mirror(&state, Some("src"), "remote1", "alice", "demo")
+            .await
+            .expect("移除应成功");
+        assert!(outcome.message.contains("已移除"), "{}", outcome.message);
+        assert_eq!(outcome.mirrors.expect("应返回最新列表").len(), 0);
+        assert!(!lock(&state.holder).mirror_applying, "成功后应复位标志");
+        delete.assert_async().await;
+        list.assert_async().await;
+
+        // 失败出口同样复位标志。
+        let mut server2 = mockito::Server::new_async().await;
+        server2
+            .mock("DELETE", "/api/v1/repos/alice/demo/push_mirrors/remote1")
+            .with_status(500)
+            .expect(1)
+            .create_async()
+            .await;
+        server2
+            .mock("GET", "/api/v1/repos/alice/demo/push_mirrors")
+            .with_status(500)
+            .expect(1)
+            .create_async()
+            .await;
+        let src2 = gitea_platform("src2", &server2.url());
+        let state2 = test_state(vec![src2], Some("src2"), Vec::new()).await;
+        let err = execute_remove_mirror(&state2, Some("src2"), "remote1", "alice", "demo")
+            .await
+            .expect_err("删除失败应上抛");
+        assert!(err.contains("删除镜像失败"), "{err}");
+        assert!(!lock(&state2.holder).mirror_applying, "失败出口应复位标志");
+    }
+
+    #[tokio::test]
+    async fn execute_create_target_repo_normalizes_path_and_carries_description() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/api/v1/user")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"login":"alice"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let create = server
+            .mock("POST", "/api/v1/user/repos")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "name": "demo",
+                "private": true,
+                "description": "源仓库描述",
+            })))
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("demo"))
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        let mut rx = state.hub.subscribe();
+
+        let outcome = execute_create_target_repo(&state, "p1", "alice/demo", true, "源仓库描述")
+            .await
+            .expect("建仓应成功");
+        assert_eq!(outcome.owner, "alice");
+        assert_eq!(outcome.repo_name, "demo");
+        assert_eq!(outcome.path, "alice/demo");
+        assert!(has_event(&drain_events(&mut rx), EV_OPERATION_RESULT));
+        create.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn execute_check_target_repo_emits_checked_event() {
+        let mut server = mockito::Server::new_async().await;
+        let hit = server
+            .mock("GET", "/api/v1/repos/alice/demo")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("demo"))
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        let mut rx = state.hub.subscribe();
+
+        let outcome = execute_check_target_repo(&state, "p1", "alice/demo", "描述")
+            .await
+            .expect("检测应成功");
+        assert!(outcome.exists);
+        assert_eq!(outcome.path, "alice/demo");
+        let events = drain_events(&mut rx);
+        assert!(has_event(&events, EV_TARGET_REPO_CHECKED));
+        hit.assert_async().await;
     }
 }

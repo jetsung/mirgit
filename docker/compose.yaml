@@ -14,6 +14,9 @@
 #   MIRGIT_CACHE_URL       仓库缓存同步地址（Redis / Valkey 协议）；兼容通用别名
 #                          REDIS_URL（MIRGIT_CACHE_URL 优先）；未设置/为空时仅使用
 #                          数据库 repo_cache 表。可选。
+#   MIRGIT_MCP_TOKEN       MCP 访问令牌（启用根路径 /mcp 端点；Bearer 认证）；优先级高于
+#                          config.toml 的 mcp_token 与设置页生成的数据库令牌；未设置/为空
+#                          时使用设置页生成的令牌，均无则 /mcp 拒绝所有请求。可选。
 #
 # 数据库默认 SQLite；下方 postgres / mysql 是可选示例服务（compose profiles，
 # 默认不启动），凭据仅用于演示，生产请修改。切换示例：
@@ -64,6 +67,8 @@ services:
       MIRGIT_CACHE_URL: "${MIRGIT_CACHE_URL:-}"
       # 可选：预置管理员口令（仅首次设置口令时生效）
       # MIRGIT_ADMIN_PASSWORD: "${MIRGIT_ADMIN_PASSWORD}"
+      # 可选：MCP 访问令牌（启用 /mcp；也可在全局设置弹窗生成；环境变量优先级最高）
+      # MIRGIT_MCP_TOKEN: "${MIRGIT_MCP_TOKEN}"
       # 可选：日志级别（RUST_LOG 语法）
       # RUST_LOG: info
     restart: unless-stopped

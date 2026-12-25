@@ -5,7 +5,9 @@
     本页以人工阅读为主；完整的机器可读 OpenAPI 3.0 契约见 [`openapi.yaml`](./openapi.yaml)，
     可直接导入 Swagger UI / Postman 等工具链消费。接口行为以源码为准，OpenAPI 供参考。
 
-所有接口挂在 `/api` 根下（无 `/v1` 前缀）。除认证引导接口（`auth/status`、
+所有接口挂在 `/api` 根下（无 `/v1` 前缀）；例外是 MCP 端点在**根路径 `/mcp`**（不在
+`/api` 下），使用 Bearer 令牌认证而非会话 Cookie（见下文「MCP 服务」）。
+除认证引导接口（`auth/status`、
 `auth/setup`、`auth/login`、`auth/logout`）、`official-urls/{type}` 与 `version`
 外均需会话 Cookie 鉴权（未登录返回 401）。错误响应统一为：
 
@@ -106,6 +108,111 @@ curl -b cookie.txt -X POST http://127.0.0.1:18686/api/platforms \
 | POST | `/api/open-in-browser` | 校验并回传目标 URL：`{url}` → `{url}`；前端 `window.open` 打开 |
 
 服务端不执行任何外部命令（零子进程）；URL 为空返回 400。
+
+## MCP 服务
+
+MCP（Model Context Protocol）端点位于**根路径 `/mcp`**（不在 `/api` 下），使用独立
+Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 `/api` 下（会话认证）。
+协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：`2025-03-26` /
+`2025-06-18` / `2025-11-25`），不分配 `Mcp-Session-Id`、不提供 SSE 流与会话删除。
+
+### 令牌管理（会话 Cookie）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/mcp` | 状态：`{enabled, source, masked_token}`；`source` 取值 `env` / `config` / `settings` / `none`，`masked_token` 仅末 4 位可见（未启用为空串） |
+| POST | `/api/mcp/token` | 生成并保存新令牌：`{token, masked_token, source}`；明文 `token` **仅本次返回一次** |
+| DELETE | `/api/mcp/token` | 清除数据库中的令牌：`{ok: true}`（环境变量/配置文件来源不受影响） |
+
+生效令牌优先级：`MIRGIT_MCP_TOKEN`（环境变量）> `config.toml` 的 `mcp_token` >
+数据库 `settings.mcp_token`（设置页生成）；三者皆无时 `/mcp` 返回 401。
+
+```bash
+# 生成 MCP 令牌（需先登录，cookie.txt 见上文）
+curl -b cookie.txt -X POST http://127.0.0.1:18686/api/mcp/token
+```
+
+### 端点（POST /mcp）
+
+- 认证：`Authorization: Bearer <token>`；缺失/错误/未配置返回 `401` +
+  `WWW-Authenticate: Bearer`。
+- Origin 校验（认证前）：携带 `Origin` 且其 `host[:port]` 与 `Host` 不一致（或
+  `Origin: null` / 非 http(s) / 带路径）返回 `403`；无 `Origin` 的客户端放行。
+- 请求体为**单条** JSON-RPC 2.0 消息（不支持批量数组）；响应 `application/json`。
+  无 `id` 的通知返回 `202` 空体；`GET` / `DELETE /mcp` 返回 `405`（`Allow: POST`）。
+- 协议方法：`initialize`（版本协商，回显支持版本 `2025-11-25` / `2025-06-18` /
+  `2025-03-26` 或服务端最高版本）、`notifications/initialized`、`ping`、`tools/list`、
+  `tools/call`、`resources/list`、`resources/templates/list`、`resources/read`。
+- 错误码：`-32700` 非法 JSON（HTTP 400，`id: null`）、`-32600` 非法请求、`-32601` 方法
+  不存在、`-32602` 非法参数（含未知工具/未知资源 URI/未知平台）、`-32603` 内部错误；
+  工具业务/参数错误走 `tools/call` 结果 `isError: true`（文本「错误：…」），不当作协议错误。
+
+```bash
+TOKEN='mgt_…'
+# 握手
+curl -X POST http://127.0.0.1:18686/mcp \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+
+# 列出工具 / 调用工具
+curl -X POST http://127.0.0.1:18686/mcp \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+curl -X POST http://127.0.0.1:18686/mcp \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_repos","arguments":{}}}'
+```
+
+### 工具与资源
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `list_platforms` | 无 | 平台列表（令牌脱敏）与当前选中平台 |
+| `list_repos` | `platform_id?`、`refresh?`（默认 `false`） | 默认读缓存；`refresh=true` 实时刷新并落库 |
+| `get_repo_details` | `platform_id?`、`owner`、`name` | 实时拉取仓库详情 |
+| `get_settings` | 无 | `{request_timeout_secs}` |
+| `update_repo` | `platform_id?`、`owner`、`name`、`description?`、`website?`、`private` | 更新元数据并返回最新详情（空串/null 清空描述与主页） |
+| `create_repo` | `platform_id`、`path`、`private?`、`description?` | 目标平台建仓，不自动设置镜像 |
+| `delete_repo` | `platform_id?`、`owner`、`name`、`confirm` | 不可逆；`confirm` 非 `true` 时返回 `isError` 且零请求 |
+| `list_mirrors` | `platform_id?`、`owner`、`repo_path` | 镜像列表（URL 脱敏）；不支持推送镜像的平台返回 `isError` |
+| `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 添加镜像，复用全部前置校验 |
+| `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 移除镜像 |
+| `update_settings` | `request_timeout_secs` | 1–600 校验，立即生效并落库 |
+
+成功结果：`{content: [{type: "text", text: <格式化 JSON>}], structuredContent?: …}`；
+失败结果：`{content: [{type: "text", text: "错误：…"}], isError: true}`。
+`platform_id` 缺省取当前选中平台，显式传入不改变 Web 端选中态。
+
+资源只读本地缓存（不发起平台网络请求，`application/json`，凭据脱敏）：
+
+| 资源 / 模板 | 说明 |
+|---|---|
+| `mirgit://platforms` | 平台列表（脱敏）与当前选中平台 |
+| `mirgit://settings` | 全局设置 `{request_timeout_secs}` |
+| `mirgit://repos/{platform_id}` | 该平台缓存的仓库摘要数组 |
+| `mirgit://repo/{platform_id}/{owner}/{name}` | 缓存中匹配的仓库行（`owner` 可含 `/` 多段） |
+| `mirgit://mirrors/{platform_id}/{owner}/{repo}` | 缓存仓库行的镜像列表（不支持推送镜像的平台返回空数组） |
+
+未知 URI/平台/仓库不在缓存 → JSON-RPC `-32602`（`error.data.uri` 回传 URI）。
+
+### 客户端配置示例
+
+```json
+{
+  "mcpServers": {
+    "mirgit": {
+      "url": "http://127.0.0.1:18686/mcp",
+      "headers": {
+        "Authorization": "Bearer mgt_…"
+      }
+    }
+  }
+}
+```
+
+公网部署请经 TLS 反向代理暴露 `/mcp`。工具调用为同步等待，长操作（刷新仓库、
+AtomGit 镜像排队）可能耗时数十秒，客户端超时需相应放宽。
 
 ## SSE 事件流（/api/events）
 

@@ -3,7 +3,15 @@
  * 样例与 src/models.rs / src/commands.rs / src/events.rs 的字段命名一一对应。
  */
 import { describe, expect, it } from "vitest";
-import type { MirrorsLoadedEvent, PushMirrorInfo, RepoSummary } from "./types";
+import * as api from "./api";
+import type {
+  McpStatus,
+  McpTokenGenerated,
+  McpTokenSource,
+  MirrorsLoadedEvent,
+  PushMirrorInfo,
+  RepoSummary,
+} from "./types";
 
 // ----- 后端序列化样例（snake_case，源自 Rust serde 默认行为） -----
 
@@ -47,6 +55,18 @@ const MIRRORS_LOADED_JSON = `{
   "repo_path": "demo",
   "mirrors": [],
   "source": "action"
+}`;
+
+const MCP_STATUS_JSON = `{
+  "enabled": true,
+  "source": "settings",
+  "masked_token": "****a1b2"
+}`;
+
+const MCP_TOKEN_GENERATED_JSON = `{
+  "token": "mgt_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "masked_token": "****cdef",
+  "source": "settings"
 }`;
 
 // ----- 断言 -----
@@ -95,5 +115,54 @@ describe("契约：events 序列化样例", () => {
     const event = JSON.parse(MIRRORS_LOADED_JSON) as MirrorsLoadedEvent;
     expect(event.source).toBe("action");
     expect(event.repo_path).toBe("demo");
+  });
+});
+
+describe("契约：MCP 令牌管理", () => {
+  it("McpStatus 样例解析（enabled/source/masked_token）", () => {
+    const status = JSON.parse(MCP_STATUS_JSON) as McpStatus;
+    expect(status.enabled).toBe(true);
+    expect(status.source).toBe("settings");
+    expect(status.masked_token).toBe("****a1b2");
+    expect(Object.keys(status)).toEqual(["enabled", "source", "masked_token"]);
+    // 来源枚举与后端 TokenSource::as_str 一致。
+    const sources: McpTokenSource[] = ["env", "config", "settings", "none"];
+    expect(sources).toContain(status.source);
+  });
+
+  it("McpTokenGenerated 样例解析（明文仅本次返回）", () => {
+    const generated = JSON.parse(MCP_TOKEN_GENERATED_JSON) as McpTokenGenerated;
+    expect(generated.token.startsWith("mgt_")).toBe(true);
+    expect(generated.masked_token).toBe("****cdef");
+    expect(generated.source).toBe("settings");
+    expect(Object.keys(generated)).toEqual(["token", "masked_token", "source"]);
+  });
+
+  it("MCP 令牌管理函数调用对应端点与方法", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; method: string }[] = [];
+    globalThis.fetch = (async (
+      input: Parameters<typeof fetch>[0],
+      init?: Parameters<typeof fetch>[1],
+    ) => {
+      calls.push({ url: String(input), method: init?.method ?? "GET" });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      } as Response;
+    }) as typeof fetch;
+    try {
+      await api.getMcpSettings();
+      await api.generateMcpToken();
+      await api.deleteMcpToken();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(calls).toEqual([
+      { url: "/api/mcp", method: "GET" },
+      { url: "/api/mcp/token", method: "POST" },
+      { url: "/api/mcp/token", method: "DELETE" },
+    ]);
   });
 });
