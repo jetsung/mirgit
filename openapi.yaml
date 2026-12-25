@@ -23,6 +23,12 @@ info:
     接口立即返回 `{"ok": true}`，执行结果与错误经 SSE 事件流
     （`GET /api/events`，`event: <name>` + JSON 数据）推送。
 
+    此外，服务在**根路径** `/mcp`（不在 `/api` 下）提供 MCP（Model Context Protocol）
+    无状态 Streamable HTTP 端点（JSON-RPC 2.0），使用独立 Bearer 令牌认证
+    （`Authorization: Bearer <token>`，来源优先级 `MIRGIT_MCP_TOKEN` > `config.toml`
+    的 `mcp_token` > 设置页生成的数据库令牌）；令牌管理接口在 `/api/mcp` 与
+    `/api/mcp/token`（会话 Cookie 认证）。
+
     本文档为静态手写描述，接口以源码为准；OpenAPI 供工具链（Swagger UI、
     Postman、代码生成器等）消费。
   license:
@@ -51,6 +57,8 @@ tags:
     description: 目标仓库检测与创建（异步任务 + SSE）
   - name: events
     description: SSE 事件流
+  - name: mcp
+    description: MCP 服务（根路径 `/mcp` 的 JSON-RPC 2.0 无状态 Streamable HTTP 端点与令牌管理）
 
 paths:
   # ============================================================
@@ -260,6 +268,82 @@ paths:
                 $ref: '#/components/schemas/Settings'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ============================================================
+  # MCP 令牌管理 /api/mcp、/api/mcp/token（会话认证）
+  # 注：路径键带 /api 前缀并覆盖 servers 为根地址，避免与根路径 /mcp 端点冲突。
+  # ============================================================
+  /api/mcp:
+    get:
+      tags: [mcp]
+      servers:
+        - url: http://127.0.0.1:18686
+          description: 根地址（管理端点位于 /api 下）
+      summary: MCP 服务状态
+      description: |
+        返回 MCP 是否启用、当前生效令牌来源与脱敏令牌（`****` + 末 4 位）。
+        来源优先级：`env`（`MIRGIT_MCP_TOKEN`）> `config`（`config.toml` 的
+        `mcp_token`）> `settings`（设置页生成的数据库令牌）；均未配置时
+        `enabled=false`、`source=none`、`masked_token` 为空串。
+      operationId: getMcpSettings
+      responses:
+        '200':
+          description: MCP 服务状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpStatus'
+              example:
+                enabled: true
+                source: settings
+                masked_token: '****a1b2'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/mcp/token:
+    post:
+      tags: [mcp]
+      servers:
+        - url: http://127.0.0.1:18686
+          description: 根地址（管理端点位于 /api 下）
+      summary: 生成（重置）MCP 访问令牌
+      description: |
+        生成新的随机令牌（`mgt_` + 64 位十六进制）并写入数据库 `settings.mcp_token`。
+        响应中的明文 `token` **仅本次返回一次**，此后只能经 `GET /api/mcp` 读取脱敏值。
+        环境变量或配置文件来源优先时，`source` 仍报告实际生效来源（数据库令牌暂不生效）。
+      operationId: generateMcpToken
+      responses:
+        '200':
+          description: 新生成的令牌（明文仅此一次）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpTokenGenerated'
+              example:
+                token: mgt_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                masked_token: '****cdef'
+                source: settings
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [mcp]
+      servers:
+        - url: http://127.0.0.1:18686
+          description: 根地址（管理端点位于 /api 下）
+      summary: 停用（清除）数据库 MCP 令牌
+      description: |
+        删除数据库 `settings.mcp_token`；环境变量或配置文件来源不受影响。
+        清除后若没有其他来源，`/mcp` 端点拒绝所有请求（401）。
+      operationId: deleteMcpToken
+      responses:
+        '200':
+          description: 已清除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -727,6 +811,109 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  # ============================================================
+  # MCP 端点 /mcp（根路径，非 /api 下；Bearer 认证 + Origin 校验）
+  # ============================================================
+  /mcp:
+    post:
+      tags: [mcp]
+      servers:
+        - url: http://127.0.0.1:18686
+          description: 根路径（/mcp 不在 /api 下）
+      security:
+        - bearerAuth: []
+      summary: MCP 无状态 Streamable HTTP 端点
+      description: |
+        接受单条 JSON-RPC 2.0 消息（不支持批量数组与会话标识 `Mcp-Session-Id`）。
+        处理顺序：Origin 校验（携带 `Origin` 且 `host[:port]` 与 `Host` 不一致返回
+        403；无 `Origin` 的非浏览器客户端放行）→ Bearer 认证（缺失/错误/未配置返回
+        401 + `WWW-Authenticate: Bearer`）→ JSON-RPC 分发。
+
+        支持方法：`initialize`（协议版本协商 `2025-11-25`/`2025-06-18`/`2025-03-26`）、
+        `notifications/initialized`（无 `id` 通知返回 HTTP 202 空体）、`ping`、
+        `tools/list`、`tools/call`、`resources/list`、`resources/templates/list`、
+        `resources/read`。
+
+        错误码：`-32700` 非法 JSON（HTTP 400，`id` 为 `null`）、`-32600` 非法请求、
+        `-32601` 未知方法、`-32602` 非法参数（含未知工具名与未知资源 URI）、
+        `-32603` 内部错误；工具业务/参数错误走 `tools/call` 结果的
+        `isError: true`。`GET` 与 `DELETE /mcp` 返回 405。
+      operationId: postMcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpJsonRpcRequest'
+            example:
+              jsonrpc: '2.0'
+              id: 1
+              method: initialize
+              params:
+                protocolVersion: '2025-06-18'
+                capabilities: {}
+                clientInfo:
+                  name: example-client
+                  version: 1.0.0
+      responses:
+        '200':
+          description: JSON-RPC 2.0 响应（成功或协议错误）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpJsonRpcResponse'
+        '202':
+          description: 无 `id` 的通知已接受（无响应体）
+        '400':
+          description: 请求体不是合法 JSON（JSON-RPC `-32700`，`id` 为 `null`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpJsonRpcResponse'
+        '401':
+          description: '缺少、格式错误或与生效令牌不匹配的 Bearer 令牌（带 `WWW-Authenticate: Bearer`）'
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+                enum: [Bearer]
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+        '403':
+          description: 'Origin 校验失败（跨站或 `Origin: null`）'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+        '405':
+          description: 仅支持 POST（`GET`/`DELETE /mcp` 不支持 SSE 流与会话）
+          headers:
+            Allow:
+              schema:
+                type: string
+                enum: [POST]
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  message:
+                    type: string
+
 components:
   securitySchemes:
     cookieAuth:
@@ -734,6 +921,10 @@ components:
       in: cookie
       name: id
       description: 会话 Cookie（tower-sessions 颁发，24 小时不活动过期）。除 auth/*、official-urls、version 外所有接口均需携带。
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 'MCP 访问令牌（`Authorization: Bearer <token>`）；来源优先级：`MIRGIT_MCP_TOKEN` 环境变量 > `config.toml` 的 `mcp_token` > 设置页生成的数据库令牌。仅用于根路径 `/mcp`。'
 
   responses:
     BadRequest:
@@ -938,6 +1129,86 @@ components:
           default: 30
           description: 单次平台 HTTP 请求的总超时（秒）
       required: [request_timeout_secs]
+
+    McpStatus:
+      type: object
+      description: MCP 服务状态（`GET /api/mcp`）
+      properties:
+        enabled:
+          type: boolean
+          description: 是否已配置生效的 MCP 令牌（false = MCP 关闭）
+        source:
+          type: string
+          enum: [env, config, settings, none]
+          description: 生效令牌来源（env=环境变量、config=配置文件、settings=数据库设置、none=未配置）
+        masked_token:
+          type: string
+          description: 生效令牌脱敏值（`****` + 末 4 位；未启用时为空串）
+      required: [enabled, source, masked_token]
+
+    McpTokenGenerated:
+      type: object
+      description: 新生成的 MCP 令牌（`POST /api/mcp/token`；明文仅本次返回）
+      properties:
+        token:
+          type: string
+          description: 明文令牌（`mgt_` + 64 位十六进制；仅本次响应出现）
+        masked_token:
+          type: string
+          description: 新令牌的脱敏值（`****` + 末 4 位）
+        source:
+          type: string
+          enum: [env, config, settings, none]
+          description: 当前实际生效令牌来源（env/config 优先时数据库令牌暂不生效）
+      required: [token, masked_token, source]
+
+    McpJsonRpcRequest:
+      type: object
+      description: JSON-RPC 2.0 请求或通知（`POST /mcp` 单条消息）
+      properties:
+        jsonrpc:
+          type: string
+          enum: ['2.0']
+        id:
+          oneOf:
+            - type: string
+            - type: number
+            - type: 'null'
+          description: 请求标识；缺省时为通知（返回 HTTP 202 空体）
+        method:
+          type: string
+          description: initialize / notifications/initialized / ping / tools/list / tools/call / resources/list / resources/templates/list / resources/read
+        params:
+          type: object
+          description: 方法参数（缺省为 `{}`）
+      required: [jsonrpc, method]
+
+    McpJsonRpcResponse:
+      type: object
+      description: JSON-RPC 2.0 响应（成功含 `result`，失败含 `error`）
+      properties:
+        jsonrpc:
+          type: string
+          enum: ['2.0']
+        id:
+          oneOf:
+            - type: string
+            - type: number
+            - type: 'null'
+        result:
+          description: 成功结果（initialize / tools/list / tools/call / resources/* 等）
+        error:
+          type: object
+          properties:
+            code:
+              type: integer
+              description: '-32700 解析错误；-32600 非法请求；-32601 未知方法；-32602 非法参数；-32603 内部错误'
+            message:
+              type: string
+            data:
+              description: 可选结构化错误数据（如未知资源 URI 回显）
+          required: [code, message]
+      required: [jsonrpc, id]
 
     VersionInfo:
       type: object

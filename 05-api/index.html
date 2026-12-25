@@ -27,7 +27,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     
       
@@ -38,7 +38,7 @@
       
         
       
-      <link rel="stylesheet" href="../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -535,6 +535,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        MCP 服务
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MCP 服务">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cookie" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        令牌管理（会话 Cookie）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        端点（POST /mcp）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        工具与资源
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_7" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        客户端配置示例
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sse-apievents" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -686,6 +747,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        MCP 服务
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MCP 服务">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#cookie" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        令牌管理（会话 Cookie）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#post-mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        端点（POST /mcp）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        工具与资源
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_7" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        客户端配置示例
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sse-apievents" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -730,7 +852,9 @@
 <p>本页以人工阅读为主；完整的机器可读 OpenAPI 3.0 契约见 <a href=".././openapi.yaml"><code>openapi.yaml</code></a>，
 可直接导入 Swagger UI / Postman 等工具链消费。接口行为以源码为准，OpenAPI 供参考。</p>
 </div>
-<p>所有接口挂在 <code>/api</code> 根下（无 <code>/v1</code> 前缀）。除认证引导接口（<code>auth/status</code>、
+<p>所有接口挂在 <code>/api</code> 根下（无 <code>/v1</code> 前缀）；例外是 MCP 端点在<strong>根路径 <code>/mcp</code></strong>（不在
+<code>/api</code> 下），使用 Bearer 令牌认证而非会话 Cookie（见下文「MCP 服务」）。
+除认证引导接口（<code>auth/status</code>、
 <code>auth/setup</code>、<code>auth/login</code>、<code>auth/logout</code>）、<code>official-urls/{type}</code> 与 <code>version</code>
 外均需会话 Cookie 鉴权（未登录返回 401）。错误响应统一为：</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="nt">"ok"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"平台名称「Main」已存在"</span><span class="p">}</span>
@@ -969,14 +1093,197 @@ JSON 请求体解析失败同样返回 400 + 上述错误体。</p>
 </tbody>
 </table>
 <p>服务端不执行任何外部命令（零子进程）；URL 为空返回 400。</p>
+<h2 id="mcp">MCP 服务<a class="headerlink" href="#mcp" title="Permanent link">&para;</a></h2>
+<p>MCP（Model Context Protocol）端点位于<strong>根路径 <code>/mcp</code></strong>（不在 <code>/api</code> 下），使用独立
+Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 <code>/api</code> 下（会话认证）。
+协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：<code>2025-03-26</code> /
+<code>2025-06-18</code> / <code>2025-11-25</code>），不分配 <code>Mcp-Session-Id</code>、不提供 SSE 流与会话删除。</p>
+<h3 id="cookie">令牌管理（会话 Cookie）<a class="headerlink" href="#cookie" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th>路径</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GET</td>
+<td><code>/api/mcp</code></td>
+<td>状态：<code>{enabled, source, masked_token}</code>；<code>source</code> 取值 <code>env</code> / <code>config</code> / <code>settings</code> / <code>none</code>，<code>masked_token</code> 仅末 4 位可见（未启用为空串）</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/mcp/token</code></td>
+<td>生成并保存新令牌：<code>{token, masked_token, source}</code>；明文 <code>token</code> <strong>仅本次返回一次</strong></td>
+</tr>
+<tr>
+<td>DELETE</td>
+<td><code>/api/mcp/token</code></td>
+<td>清除数据库中的令牌：<code>{ok: true}</code>（环境变量/配置文件来源不受影响）</td>
+</tr>
+</tbody>
+</table>
+<p>生效令牌优先级：<code>MIRGIT_MCP_TOKEN</code>（环境变量）&gt; <code>config.toml</code> 的 <code>mcp_token</code> &gt;
+数据库 <code>settings.mcp_token</code>（设置页生成）；三者皆无时 <code>/mcp</code> 返回 401。</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># 生成 MCP 令牌（需先登录，cookie.txt 见上文）</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>curl<span class="w"> </span>-b<span class="w"> </span>cookie.txt<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://127.0.0.1:18686/api/mcp/token
+</span></code></pre></div>
+<h3 id="post-mcp">端点（POST /mcp）<a class="headerlink" href="#post-mcp" title="Permanent link">&para;</a></h3>
+<ul>
+<li>认证：<code>Authorization: Bearer &lt;token&gt;</code>；缺失/错误/未配置返回 <code>401</code> +
+  <code>WWW-Authenticate: Bearer</code>。</li>
+<li>Origin 校验（认证前）：携带 <code>Origin</code> 且其 <code>host[:port]</code> 与 <code>Host</code> 不一致（或
+  <code>Origin: null</code> / 非 http(s) / 带路径）返回 <code>403</code>；无 <code>Origin</code> 的客户端放行。</li>
+<li>请求体为<strong>单条</strong> JSON-RPC 2.0 消息（不支持批量数组）；响应 <code>application/json</code>。
+  无 <code>id</code> 的通知返回 <code>202</code> 空体；<code>GET</code> / <code>DELETE /mcp</code> 返回 <code>405</code>（<code>Allow: POST</code>）。</li>
+<li>协议方法：<code>initialize</code>（版本协商，回显支持版本 <code>2025-11-25</code> / <code>2025-06-18</code> /
+  <code>2025-03-26</code> 或服务端最高版本）、<code>notifications/initialized</code>、<code>ping</code>、<code>tools/list</code>、
+  <code>tools/call</code>、<code>resources/list</code>、<code>resources/templates/list</code>、<code>resources/read</code>。</li>
+<li>错误码：<code>-32700</code> 非法 JSON（HTTP 400，<code>id: null</code>）、<code>-32600</code> 非法请求、<code>-32601</code> 方法
+  不存在、<code>-32602</code> 非法参数（含未知工具/未知资源 URI/未知平台）、<code>-32603</code> 内部错误；
+  工具业务/参数错误走 <code>tools/call</code> 结果 <code>isError: true</code>（文本「错误：…」），不当作协议错误。</li>
+</ul>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nv">TOKEN</span><span class="o">=</span><span class="s1">'mgt_…'</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="c1"># 握手</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://127.0.0.1:18686/mcp<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="c1"># 列出工具 / 调用工具</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://127.0.0.1:18686/mcp<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":2,"method":"tools/list"}'</span>
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://127.0.0.1:18686/mcp<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_repos","arguments":{}}}'</span>
+</span></code></pre></div>
+<h3 id="_6">工具与资源<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>工具</th>
+<th>参数</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>list_platforms</code></td>
+<td>无</td>
+<td>平台列表（令牌脱敏）与当前选中平台</td>
+</tr>
+<tr>
+<td><code>list_repos</code></td>
+<td><code>platform_id?</code>、<code>refresh?</code>（默认 <code>false</code>）</td>
+<td>默认读缓存；<code>refresh=true</code> 实时刷新并落库</td>
+</tr>
+<tr>
+<td><code>get_repo_details</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code></td>
+<td>实时拉取仓库详情</td>
+</tr>
+<tr>
+<td><code>get_settings</code></td>
+<td>无</td>
+<td><code>{request_timeout_secs}</code></td>
+</tr>
+<tr>
+<td><code>update_repo</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>description?</code>、<code>website?</code>、<code>private</code></td>
+<td>更新元数据并返回最新详情（空串/null 清空描述与主页）</td>
+</tr>
+<tr>
+<td><code>create_repo</code></td>
+<td><code>platform_id</code>、<code>path</code>、<code>private?</code>、<code>description?</code></td>
+<td>目标平台建仓，不自动设置镜像</td>
+</tr>
+<tr>
+<td><code>delete_repo</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>confirm</code></td>
+<td>不可逆；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code> 且零请求</td>
+</tr>
+<tr>
+<td><code>list_mirrors</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>repo_path</code></td>
+<td>镜像列表（URL 脱敏）；不支持推送镜像的平台返回 <code>isError</code></td>
+</tr>
+<tr>
+<td><code>add_mirror</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>repo_path</code>、<code>target_platform_id</code>、<code>target_path</code></td>
+<td>添加镜像，复用全部前置校验</td>
+</tr>
+<tr>
+<td><code>remove_mirror</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>repo_path</code>、<code>mirror_ref</code></td>
+<td>移除镜像</td>
+</tr>
+<tr>
+<td><code>update_settings</code></td>
+<td><code>request_timeout_secs</code></td>
+<td>1–600 校验，立即生效并落库</td>
+</tr>
+</tbody>
+</table>
+<p>成功结果：<code>{content: [{type: "text", text: &lt;格式化 JSON&gt;}], structuredContent?: …}</code>；
+失败结果：<code>{content: [{type: "text", text: "错误：…"}], isError: true}</code>。
+<code>platform_id</code> 缺省取当前选中平台，显式传入不改变 Web 端选中态。</p>
+<p>资源只读本地缓存（不发起平台网络请求，<code>application/json</code>，凭据脱敏）：</p>
+<table>
+<thead>
+<tr>
+<th>资源 / 模板</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mirgit://platforms</code></td>
+<td>平台列表（脱敏）与当前选中平台</td>
+</tr>
+<tr>
+<td><code>mirgit://settings</code></td>
+<td>全局设置 <code>{request_timeout_secs}</code></td>
+</tr>
+<tr>
+<td><code>mirgit://repos/{platform_id}</code></td>
+<td>该平台缓存的仓库摘要数组</td>
+</tr>
+<tr>
+<td><code>mirgit://repo/{platform_id}/{owner}/{name}</code></td>
+<td>缓存中匹配的仓库行（<code>owner</code> 可含 <code>/</code> 多段）</td>
+</tr>
+<tr>
+<td><code>mirgit://mirrors/{platform_id}/{owner}/{repo}</code></td>
+<td>缓存仓库行的镜像列表（不支持推送镜像的平台返回空数组）</td>
+</tr>
+</tbody>
+</table>
+<p>未知 URI/平台/仓库不在缓存 → JSON-RPC <code>-32602</code>（<code>error.data.uri</code> 回传 URI）。</p>
+<h3 id="_7">客户端配置示例<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h3>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">"mcpServers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="nt">"mirgit"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">      </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://127.0.0.1:18686/mcp"</span><span class="p">,</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">      </span><span class="nt">"headers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">        </span><span class="nt">"Authorization"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Bearer mgt_…"</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">      </span><span class="p">}</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">  </span><span class="p">}</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>公网部署请经 TLS 反向代理暴露 <code>/mcp</code>。工具调用为同步等待，长操作（刷新仓库、
+AtomGit 镜像排队）可能耗时数十秒，客户端超时需相应放宽。</p>
 <h2 id="sse-apievents">SSE 事件流（/api/events）<a class="headerlink" href="#sse-apievents" title="Permanent link">&para;</a></h2>
 <p><code>GET /api/events</code>（需登录）返回 <code>text/event-stream</code>，事件名为 <code>event:</code> 字段，
 数据为 JSON：</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>event: repos-loaded
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>data: {"platform_id":"…","repos":[…]}
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>event: operation-result
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>data: {"ok":false,"message":"…"}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>event: repos-loaded
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>data: {"platform_id":"…","repos":[…]}
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>event: operation-result
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>data: {"ok":false,"message":"…"}
 </span></code></pre></div>
 <table>
 <thead>
@@ -1142,7 +1449,7 @@ SSE 无重放：客户端断开期间的事件不补发，页面重连后以 <co
       <script id="__config" type="application/json">{"annotate":null,"base":"..","features":["announce.dismiss","content.code.annotate","content.code.copy","content.code.select","content.footnote.tooltips","content.tabs.link","content.tooltips","navigation.footer","navigation.indexes","navigation.instant","navigation.instant.prefetch","navigation.path","navigation.sections","navigation.top","navigation.tracking","search.highlight"],"redirect":null,"search":"../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"已复制","clipboard.copy":"复制","clipboard.error":"Could not copy to clipboard","search.result.more.one":"在该页上还有 1 个符合条件的结果","search.result.more.other":"在该页上还有 # 个符合条件的结果","search.result.none":"没有找到符合条件的结果","search.result.one":"找到 1 个符合条件的结果","search.result.other":"# 个符合条件的结果","search.result.placeholder":"键入以开始搜索","search.result.term.missing":"缺少","select.version":"选择当前版本"},"version":null}</script>
     
     
-      <script src="../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

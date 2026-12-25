@@ -27,7 +27,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     
       
@@ -38,7 +38,7 @@
       
         
       
-      <link rel="stylesheet" href="../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -782,6 +782,12 @@
 <td>预置管理员口令，仅首次创建口令时生效；忘记口令用 <code>mirgit reset-password</code> 重置</td>
 </tr>
 <tr>
+<td><code>mcp_token</code></td>
+<td><code>MIRGIT_MCP_TOKEN</code></td>
+<td>无（使用设置页生成的令牌或关闭）</td>
+<td>MCP 访问令牌（启用 <code>/mcp</code> 端点）；优先级高于数据库设置中生成的令牌</td>
+</tr>
+<tr>
 <td>—</td>
 <td><code>MIRGIT_CONFIG</code></td>
 <td><code>./config.toml</code></td>
@@ -819,6 +825,10 @@
 </span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>
 </span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="c1"># 预置管理员口令（仅首次设置口令时生效；也可用环境变量 MIRGIT_ADMIN_PASSWORD）</span>
 </span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="c1">#admin_password = "change-me"</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="c1"># MCP 访问令牌（配置后启用 /mcp 端点，优先级高于全局设置中生成的令牌；</span>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="c1"># 也可用环境变量 MIRGIT_MCP_TOKEN，环境变量优先；留空/不设置时使用设置页生成的令牌）</span>
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="c1">#mcp_token = "mgt-change-me"</span>
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
@@ -831,8 +841,10 @@
 </span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="c1"># export MIRGIT_CACHE_URL='redis://127.0.0.1:6379/0'</span>
 </span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="c1"># 也兼容通用别名 REDIS_URL；两者都设置时 MIRGIT_CACHE_URL 优先</span>
 </span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="nb">export</span><span class="w"> </span><span class="nv">MIRGIT_ADMIN_PASSWORD</span><span class="o">=</span><span class="s1">'first-login-password'</span>
-</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="nb">export</span><span class="w"> </span><span class="nv">RUST_LOG</span><span class="o">=</span>info
-</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>cargo<span class="w"> </span>run<span class="w"> </span>--release
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="c1"># 可选：MCP 访问令牌（也可在全局设置弹窗中生成；环境变量优先级最高）</span>
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="c1"># export MIRGIT_MCP_TOKEN='mgt-change-me'</span>
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="nb">export</span><span class="w"> </span><span class="nv">RUST_LOG</span><span class="o">=</span>info
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a>cargo<span class="w"> </span>run<span class="w"> </span>--release
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
@@ -847,11 +859,13 @@
 </span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">      </span><span class="c1"># MIRGIT_DATABASE_URL: "postgres://mirgit:change-me@db:5432/mirgit"</span>
 </span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">      </span><span class="c1"># 仓库缓存同步地址（可选）；留空/未设置时仅使用数据库 repo_cache 表</span>
 </span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="w">      </span><span class="c1"># MIRGIT_CACHE_URL: "redis://valkey:6379/0"</span>
-</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="w">      </span><span class="nt">RUST_LOG</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">info</span>
-</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a><span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
-</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"18686:18686"</span>
-</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
-</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./data:/app/data</span>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="w">      </span><span class="c1"># MCP 访问令牌（可选）；留空/未设置时使用全局设置中生成的令牌</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a><span class="w">      </span><span class="c1"># MIRGIT_MCP_TOKEN: "${MIRGIT_MCP_TOKEN}"</span>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="w">      </span><span class="nt">RUST_LOG</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">info</span>
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"18686:18686"</span>
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a><span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
+</span><span id="__span-2-18"><a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./data:/app/data</span>
 </span></code></pre></div>
 <p>容器内已默认监听 <code>0.0.0.0:18686</code>、数据目录 <code>/app/data</code>，通常无需设置
 <code>MIRGIT_LISTEN</code> / <code>MIRGIT_DATA_DIR</code>。</p>
@@ -885,6 +899,10 @@
 </table>
 <p>全局设置保存在数据库 <code>settings</code> 表（键 <code>request_timeout_secs</code>），重启保留；
 界面「设置」→「全局设置」保存后立即对之后构建的所有平台客户端生效。</p>
+<p>全局设置弹窗同时提供「MCP 服务」区块：显示 <code>/mcp</code> 端点地址、令牌状态与来源，可
+生成/重置/停用数据库中的 MCP 令牌（键 <code>mcp_token</code>，明文仅在生成时展示一次）。
+生效令牌来源优先级：环境变量 <code>MIRGIT_MCP_TOKEN</code> &gt; <code>config.toml</code> 的 <code>mcp_token</code> &gt;
+数据库设置 <code>mcp_token</code>；三者均未配置时 <code>/mcp</code> 拒绝所有请求（默认关闭）。</p>
 <h2 id="_6">数据库<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h2>
 <p>默认使用 SQLite（<code>&lt;data_dir&gt;/mirgit.db</code>）；设置 <code>database_url</code> / <code>MIRGIT_DATABASE_URL</code>
 后改用 PostgreSQL 或 MySQL。启动时按后端执行 <code>migrations/{sqlite,postgres,mysql}/</code>
@@ -903,7 +921,7 @@
 </tr>
 <tr>
 <td><code>settings</code></td>
-<td>KV 全局设置（<code>request_timeout_secs</code>）</td>
+<td>KV 全局设置（<code>request_timeout_secs</code>、<code>mcp_token</code>）</td>
 </tr>
 <tr>
 <td><code>auth</code></td>
@@ -981,9 +999,9 @@ value = 仓库摘要 JSON）：</p>
 </span></code></pre></div>
 <div class="admonition warning">
 <p class="admonition-title">数据库访问权限</p>
-<p>平台令牌保存在数据库的 <code>platforms</code> 表中（界面与日志中始终脱敏展示）。
-SQLite 模式下请限制数据目录及 <code>mirgit.db</code> 的访问权限；PostgreSQL / MySQL 模式下
-请限制账号与库的访问权限；备份时一并保护。</p>
+<p>平台令牌保存在数据库的 <code>platforms</code> 表中，MCP 访问令牌保存在 <code>settings</code> 表中
+（界面与日志中始终脱敏展示）。SQLite 模式下请限制数据目录及 <code>mirgit.db</code> 的访问权限；
+PostgreSQL / MySQL 模式下请限制账号与库的访问权限；备份时一并保护。</p>
 </div>
 <p>会话由 tower-sessions 内存存储承载（Cookie 有效期 24 小时不活动过期），
 <strong>服务重启后所有会话失效，需要重新登录</strong>；平台条目与设置不受影响。</p>
@@ -1097,7 +1115,7 @@ SQLite 模式下请限制数据目录及 <code>mirgit.db</code> 的访问权限�
       <script id="__config" type="application/json">{"annotate":null,"base":"..","features":["announce.dismiss","content.code.annotate","content.code.copy","content.code.select","content.footnote.tooltips","content.tabs.link","content.tooltips","navigation.footer","navigation.indexes","navigation.instant","navigation.instant.prefetch","navigation.path","navigation.sections","navigation.top","navigation.tracking","search.highlight"],"redirect":null,"search":"../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"已复制","clipboard.copy":"复制","clipboard.error":"Could not copy to clipboard","search.result.more.one":"在该页上还有 1 个符合条件的结果","search.result.more.other":"在该页上还有 # 个符合条件的结果","search.result.none":"没有找到符合条件的结果","search.result.one":"找到 1 个符合条件的结果","search.result.other":"# 个符合条件的结果","search.result.placeholder":"键入以开始搜索","search.result.term.missing":"缺少","select.version":"选择当前版本"},"version":null}</script>
     
     
-      <script src="../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

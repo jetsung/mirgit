@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     
       
@@ -34,7 +34,7 @@
       
         
       
-      <link rel="stylesheet" href="../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -778,6 +778,89 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#10-mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        10. MCP 服务
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="10. MCP 服务">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#101" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        10.1 端点与传输
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#102" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        10.2 协议方法
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#103-origin" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        10.3 认证与 Origin 校验
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#104" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        10.4 工具清单
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#105" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        10.5 资源（只读本地缓存）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#106" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        10.6 安全与部署约束
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -818,7 +901,10 @@
 <li><strong>绝不执行本地 <code>git</code> 命令</strong>（clone/push 等）；服务端<strong>零子进程</strong>：打开外部链接由
   前端 <code>window.open</code> 完成，后端 <code>/api/open-in-browser</code> 仅校验并回传目标 URL；</li>
 <li>定位是"服务端配置"：配置源平台使其原生完成同步，或确保目标仓库存在且权限正确；</li>
-<li>Web 应用：浏览器访问的 SPA；任何请求与交互不阻塞界面响应。</li>
+<li>Web 应用：浏览器访问的 SPA；任何请求与交互不阻塞界面响应；</li>
+<li>同时提供 <strong>MCP（Model Context Protocol）服务</strong>（根路径 <code>/mcp</code>，无状态 Streamable HTTP）：
+  让 AI 客户端以工具/资源方式读取与管理仓库、镜像与全局设置，与 Web 端共享同一业务执行路径
+  （限流退避、互斥标志、缓存写路径、SSE 事件与脱敏规则一致），见 §10。</li>
 </ul>
 <h2 id="2">2. 配置存储<a class="headerlink" href="#2" title="Permanent link">&para;</a></h2>
 <ul>
@@ -828,7 +914,9 @@
   平台条目、全局设置与
   管理员口令哈希落库，不读写本地 JSON 配置文件；仓库缓存见 §3。</li>
 <li>各后端维护各自的迁移脚本（<code>sqlite</code> / <code>postgres</code> / <code>mysql</code> 目录）；启动时按后端执行迁移。</li>
-<li>平台条目结构见 §4；全局设置（如 <code>request_timeout_secs</code>）以键值形式存放。</li>
+<li>平台条目结构见 §4；全局设置（如 <code>request_timeout_secs</code>、<code>mcp_token</code>）以键值形式存放。
+  其中 <code>mcp_token</code> 为设置页生成的 MCP 访问令牌（可被配置文件 <code>mcp_token</code> / 环境变量
+  <code>MIRGIT_MCP_TOKEN</code> 覆盖，来源优先级见 §10.3）。</li>
 <li><strong>向后兼容</strong>：新增字段必须容许缺失（缺省值）；未知键忽略。</li>
 </ul>
 <h2 id="3">3. 仓库缓存<a class="headerlink" href="#3" title="Permanent link">&para;</a></h2>
@@ -1255,6 +1343,15 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   <strong>所有平台 API 请求共用</strong>（列表/详情/更新/删除/镜像等）；保存后<strong>立即生效</strong>
   （之后构建的所有请求客户端都使用新值）并<strong>落盘持久化</strong>，下次启动保持。
   保存成功提示「全局设置已保存：请求超时 N 秒」并关闭窗体。</li>
+<li><strong>MCP 服务区块</strong>（同一弹窗内，位于请求超时设置下方）：</li>
+<li>展示端点地址 <code>&lt;当前站点 origin&gt;/mcp</code>（只读文本，复制由用户自行选取或经复制按钮）；</li>
+<li>展示启用状态（已启用 / 未启用）、生效来源（<code>环境变量 MIRGIT_MCP_TOKEN</code> /
+    <code>配置文件 mcp_token</code> / <code>设置页生成的令牌</code> / <code>未配置</code>）与脱敏令牌（<code>****</code> + 末 4 位）；</li>
+<li>来源为环境变量或配置文件时显示只读来源提示（此时生成/清除数据库令牌不改变生效来源）；</li>
+<li>操作按钮：生成令牌（来源为 <code>settings</code> 时文案为「重置令牌」）与停用令牌（来源为
+    <code>settings</code> 时可用）；生成后<strong>一次性</strong>展示明文令牌与复制按钮（<code>navigator.clipboard.writeText</code>，
+    失败提示「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；</li>
+<li>停用后若没有其他来源则 <code>/mcp</code> 恢复拒绝所有请求（401）；操作进行中按钮防重入。</li>
 <li><strong>与全局提示层的层级关系</strong>：浮出菜单位于普通前景层，全局 toast 的拦截层仍在其上——
   toast 显示期间菜单不可点击（与所有前景窗体一致，不为菜单开例外）。</li>
 </ul>
@@ -1340,6 +1437,9 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   首次等 3 秒、其后指数增长并封顶单次 20 秒，累计等待不超过 <strong>2 分钟</strong>窗口
   （剩余时间不足以完成下一次等待则放弃并上报错误）；每次等待期间向 UI 反馈
   「命中平台速率限制，N 秒后重试…」。非限流错误（401/403/404/网络失败）<strong>不重试</strong>，直接上报。</li>
+<li><strong>MCP 工具调用同步等待</strong>：MCP 无状态请求在 HTTP 请求内 <code>.await</code> 业务执行函数（不另起后台任务），
+  长操作（刷新仓库列表、AtomGit 镜像写入排队）耗时受全局请求超时与限流退避窗口约束，客户端
+  需配置足够超时；执行期间照常向 Web 端推送 SSE 事件，两端缓存保持一致。</li>
 </ul>
 <h2 id="8">8. 安全与凭据<a class="headerlink" href="#8" title="Permanent link">&para;</a></h2>
 <ul>
@@ -1355,6 +1455,14 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <li><strong>忘记口令的运维通道</strong>：<code>reset-password</code> 子命令连接配置指向的数据库，交互式输入新口令
   （符合口令策略）后覆盖口令哈希，<strong>不校验旧口令</strong>；执行前应停止服务以避免写冲突，
   完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。</li>
+<li><strong>MCP 访问令牌</strong>：独立于管理员口令与平台令牌的 Bearer 令牌（格式 <code>mgt_</code> + 64 位十六进制），
+  生效来源优先级 <code>MIRGIT_MCP_TOKEN</code>（环境变量）&gt; <code>config.toml</code> 的 <code>mcp_token</code> &gt; 数据库
+  <code>settings.mcp_token</code>；三者皆无时 <code>/mcp</code> 恒返回 401（默认关闭）。明文仅由
+  <code>POST /api/mcp/token</code> 响应返回一次，<code>GET /api/mcp</code>、日志、错误文案与事件载荷一律只出现
+  脱敏值（<code>****</code> + 末 4 位）；比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。
+  <code>/mcp</code> 在认证前校验 <code>Origin</code>（有 <code>Origin</code> 且其 <code>host[:port]</code> 与请求 <code>Host</code> 不一致，或
+  <code>Origin: null</code> / 非 http(s) / 带路径 → 403；无 <code>Origin</code> 的非浏览器客户端放行），防 DNS rebinding。
+  公网部署应经 TLS 反向代理，避免令牌明文传输。</li>
 </ul>
 <h2 id="9">9. 错误处理<a class="headerlink" href="#9" title="Permanent link">&para;</a></h2>
 <ul>
@@ -1367,6 +1475,205 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   → 非 JSON 的纯文本原文 → 都没有（空体或 HTML 错误页）则退回状态码文案（保留 403/404/429 提示）。
   原文超过 200 字符截断省略；<strong>响应体可能回显凭据，进入文案前必须把已知令牌替换为脱敏形式</strong>。
   其他平台维持仅状态码的文案。</li>
+<li><strong>MCP 错误分层</strong>：协议层错误（解析失败、非法请求、未知方法、非法参数/未知工具/未知资源）
+  以 JSON-RPC error 返回；工具业务与参数错误以 <code>tools/call</code> 结果 <code>isError: true</code> + 中文
+  「错误：…」返回，平台原文照常透传，文案不含裸令牌。</li>
+</ul>
+<h2 id="10-mcp">10. MCP 服务<a class="headerlink" href="#10-mcp" title="Permanent link">&para;</a></h2>
+<p>MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，供 AI 客户端以工具与资源方式
+访问同一套仓库管理能力。协议实现为手写 2025-era 无状态子集（不引入官方 SDK），不新增依赖与数据库迁移。</p>
+<h3 id="101">10.1 端点与传输<a class="headerlink" href="#101" title="Permanent link">&para;</a></h3>
+<ul>
+<li>端点：<strong>根路径 <code>POST /mcp</code></strong>（不在 <code>/api</code> 下）；<code>GET /mcp</code> 与 <code>DELETE /mcp</code> 返回
+  <code>405 Method Not Allowed</code> + <code>Allow: POST</code>（不提供独立 SSE 流与会话删除）。</li>
+<li>无状态 Streamable HTTP：每次 <code>POST</code> 携带<strong>单条</strong> JSON-RPC 2.0 消息（不支持批量数组），
+  成功与错误响应均为 <code>application/json</code>；<strong>不分配 <code>Mcp-Session-Id</code></strong>（重启不丢会话，无跨请求状态）。</li>
+<li>通知：无 <code>id</code> 的通知（如 <code>notifications/initialized</code>）返回 HTTP <code>202</code> 空体。</li>
+<li>解析失败（非法 JSON）返回 HTTP <code>400</code> + JSON-RPC <code>-32700</code>（<code>id: null</code>）；JSON-RPC 层错误
+  （<code>-32600</code>/<code>-32601</code>/<code>-32602</code>）返回 HTTP <code>200</code> 的 JSON-RPC error 响应。</li>
+</ul>
+<h3 id="102">10.2 协议方法<a class="headerlink" href="#102" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>initialize</code></td>
+<td>协议版本协商：支持 <code>2025-11-25</code> &gt; <code>2025-06-18</code> &gt; <code>2025-03-26</code>；请求版本在支持列表内原样回显，否则回服务端最高版本；返回 <code>capabilities: {tools: {}, resources: {}}</code>、<code>serverInfo: {name: "mirgit", version: &lt;CARGO_PKG_VERSION&gt;}</code> 与 <code>instructions</code> 用法简述</td>
+</tr>
+<tr>
+<td><code>notifications/initialized</code></td>
+<td>通知（无 <code>id</code>），返回 202</td>
+</tr>
+<tr>
+<td><code>ping</code></td>
+<td>返回 <code>result: {}</code></td>
+</tr>
+<tr>
+<td><code>tools/list</code></td>
+<td>返回 11 个工具定义（<code>name</code>、<code>description</code>、<code>inputSchema</code>、<code>annotations</code>）</td>
+</tr>
+<tr>
+<td><code>tools/call</code></td>
+<td>调用工具：<code>{name, arguments?}</code>；未知工具名 → <code>-32602</code></td>
+</tr>
+<tr>
+<td><code>resources/list</code></td>
+<td>返回 2 个静态资源</td>
+</tr>
+<tr>
+<td><code>resources/templates/list</code></td>
+<td>返回 3 个资源模板</td>
+</tr>
+<tr>
+<td><code>resources/read</code></td>
+<td>读取资源：<code>{uri}</code> → <code>{contents: [{uri, mimeType, text}]}</code>；未知 URI/平台/仓库不在缓存 → <code>-32602</code> 且 <code>error.data.uri</code> 回传 URI</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>未知方法 → <code>-32601</code>；非法请求（非对象、<code>jsonrpc != "2.0"</code>、<code>method</code> 缺失、<code>params</code> 类型错、
+  <code>id</code> 类型非法）→ <code>-32600</code>；参数校验失败 → <code>-32602</code>。</li>
+<li><strong>工具结果格式</strong>：成功为 <code>{content: [{type: "text", text: &lt;格式化 JSON&gt;}], structuredContent?: &lt;对象或数组&gt;}</code>
+  （对象/数组结果同时给 <code>structuredContent</code>，兼容新旧客户端）；工具业务/参数错误为
+  <code>{content: [{type: "text", text: "错误：&lt;中文原因&gt;"}], isError: true}</code>（不当作 JSON-RPC 错误）。</li>
+<li><strong>平台显式化</strong>：工具参数 <code>platform_id</code> 缺省时取当前选中平台；显式传入时<strong>不改变</strong>
+  Web 端的 <code>selected_platform_id</code>，并跳过「选中平台已切换则丢弃」检查。</li>
+<li>所有工具共享 Web 端业务执行路径：<code>rate_limited!</code> 限流退避、互斥标志（<code>mirror_applying</code> /
+  <code>repo_deleting</code>）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致；并发冲突返回清晰中文错误
+  （如「已有镜像操作执行中，请稍候」「仓库删除进行中」）。</li>
+</ul>
+<h3 id="103-origin">10.3 认证与 Origin 校验<a class="headerlink" href="#103-origin" title="Permanent link">&para;</a></h3>
+<ul>
+<li>生效令牌来源优先级：<strong>环境变量 <code>MIRGIT_MCP_TOKEN</code> &gt; <code>config.toml</code> 的 <code>mcp_token</code> &gt; 数据库
+  <code>settings.mcp_token</code></strong>；三者皆无时 MCP 视为关闭，<code>/mcp</code> 恒返回 401。环境变量/配置文件存在时
+  设置页展示来源并提示只读；仍允许生成/清除数据库值，但生效来源不变。</li>
+<li>请求头 <code>Authorization: Bearer &lt;token&gt;</code>（scheme 大小写不敏感）；缺失、格式错、不匹配或未配置
+  统一返回 <code>401</code> + <code>WWW-Authenticate: Bearer</code> + 简短 JSON 错误体，不区分具体原因。</li>
+<li>令牌比较使用<strong>常量时间</strong>实现；令牌格式 <code>mgt_</code> + 64 位十六进制（约 244 位随机）。</li>
+<li><strong>Origin 校验在认证之前</strong>：请求携带 <code>Origin</code> 时解析其 <code>host[:port]</code> 与请求 <code>Host</code> 头比较，
+  不一致返回 <code>403</code>；<code>Origin: null</code>、非 <code>http(s)</code> scheme 或带路径的 <code>Origin</code> 一律 <code>403</code>；
+  不校验 scheme（反代 HTTP/HTTPS 均可用）；<strong>无 <code>Origin</code> 头（非浏览器客户端）放行</strong>。
+  目的为防 DNS rebinding 跨站访问。</li>
+<li>令牌管理接口（会话 Cookie 认证，非 Bearer）：<code>GET /api/mcp</code>（状态/来源/脱敏令牌）、
+  <code>POST /api/mcp/token</code>（生成并写数据库，<strong>明文仅本次响应返回一次</strong>）、
+  <code>DELETE /api/mcp/token</code>（清除数据库令牌；env/config 来源不受影响）。</li>
+</ul>
+<h3 id="104">10.4 工具清单<a class="headerlink" href="#104" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>工具</th>
+<th>参数</th>
+<th>注解（readOnly / idempotent / destructive）</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>list_platforms</code></td>
+<td>无</td>
+<td>只读 / 幂等 / 非破坏</td>
+<td>返回 <code>{platforms: PlatformView[], selected_platform_id}</code>（令牌脱敏）</td>
+</tr>
+<tr>
+<td><code>list_repos</code></td>
+<td><code>platform_id?</code>、<code>refresh?: bool=false</code></td>
+<td>只读 / 幂等 / 非破坏</td>
+<td>默认读本地缓存（零网络）；<code>refresh=true</code> 实时刷新并落库，返回 <code>{platform_id, platform_name, repos}</code></td>
+</tr>
+<tr>
+<td><code>get_repo_details</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code></td>
+<td>只读 / 幂等 / 非破坏</td>
+<td>实时拉取仓库详情（<code>RepoDetails</code>）</td>
+</tr>
+<tr>
+<td><code>get_settings</code></td>
+<td>无</td>
+<td>只读 / 幂等 / 非破坏</td>
+<td>返回 <code>{request_timeout_secs}</code></td>
+</tr>
+<tr>
+<td><code>update_repo</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>description?</code>、<code>website?</code>、<code>private: bool</code></td>
+<td>写 / 幂等 / 非破坏</td>
+<td>更新元数据并返回最新详情；<code>description</code>/<code>website</code> 缺失、<code>null</code> 或空白串均视为清空</td>
+</tr>
+<tr>
+<td><code>create_repo</code></td>
+<td><code>platform_id</code>、<code>path</code>、<code>private?: bool=false</code>、<code>description?: string=""</code></td>
+<td>写 / 非幂等 / 非破坏</td>
+<td>在目标平台建仓（含 Codeup 路径规范化），不自动设置镜像；返回 <code>{platform_id, platform_name, path, owner, repo_name}</code></td>
+</tr>
+<tr>
+<td><code>delete_repo</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>confirm: bool</code></td>
+<td>写 / 非幂等 / <strong>破坏</strong></td>
+<td><strong>不可逆</strong>；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code>（提示需 <code>confirm=true</code>）且零请求；与刷新/删除互斥</td>
+</tr>
+<tr>
+<td><code>list_mirrors</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>repo_path</code></td>
+<td>只读 / 幂等 / 非破坏</td>
+<td>源平台不支持推送镜像时返回 <code>isError</code>；返回 <code>{platform_id, platform_name, owner, repo_path, mirrors}</code>，镜像 URL 脱敏</td>
+</tr>
+<tr>
+<td><code>add_mirror</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>repo_path</code>、<code>target_platform_id</code>、<code>target_path</code></td>
+<td>写 / 非幂等 / 非破坏</td>
+<td>复用全部前置校验（目标平台存在、用户名、AtomGit 网页令牌、单仓 5 条上限、互斥）；返回 <code>{message, mirrors}</code>（脱敏）</td>
+</tr>
+<tr>
+<td><code>remove_mirror</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>repo_path</code>、<code>mirror_ref</code></td>
+<td>写 / 非幂等 / <strong>破坏</strong></td>
+<td>返回 <code>{message, mirrors}</code>（脱敏）</td>
+</tr>
+<tr>
+<td><code>update_settings</code></td>
+<td><code>request_timeout_secs: integer</code></td>
+<td>写 / 幂等 / 非破坏</td>
+<td>1–600 校验；立即生效并落库；返回 <code>{request_timeout_secs}</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>工具名 <code>snake_case</code>、动词开头；<code>inputSchema</code> 为手写 JSON Schema（<code>type: "object"</code>、
+  <code>properties</code>、<code>required</code>、字段 <code>description</code>）；<code>annotations</code> 三项
+  （<code>readOnlyHint</code>/<code>idempotentHint</code>/<code>destructiveHint</code>）与实现一致。</li>
+<li>参数缺失、类型错、空串必填项等 → <code>isError: true</code> 中文原因；未知工具名 → <code>-32602</code>。</li>
+<li><code>create_repo</code> 为单步明确操作，不做 Web 端「检测→确认→创建」两步流程，也不去重；已存在时透传平台错误。</li>
+<li>不提供平台条目增删改工具（平台条目含令牌，属敏感配置，仅经 Web 设置界面维护）。</li>
+</ul>
+<h3 id="105">10.5 资源（只读本地缓存）<a class="headerlink" href="#105" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>静态资源</strong>（<code>resources/list</code>）：</li>
+<li><code>mirgit://platforms</code>：<code>{platforms, selected_platform_id}</code>（平台令牌脱敏）；</li>
+<li><code>mirgit://settings</code>：<code>{request_timeout_secs}</code>。</li>
+<li><strong>资源模板</strong>（<code>resources/templates/list</code>）：</li>
+<li><code>mirgit://repos/{platform_id}</code>：该平台缓存仓库摘要数组；</li>
+<li><code>mirgit://repo/{platform_id}/{owner}/{name}</code>：缓存中匹配的仓库行（<code>owner</code> 精确匹配且
+    缓存行 <code>r.path == name || r.name == name</code>，兼容 AtomGit 路径段与显示名差异）；</li>
+<li><code>mirgit://mirrors/{platform_id}/{owner}/{repo}</code>：缓存仓库行的 <code>push_mirrors</code>（脱敏）；
+    不支持推送镜像的平台直接返回空数组（不要求仓库在缓存中）。</li>
+<li><code>owner</code> 允许包含 <code>/</code> 多段路径（如 GitLab 子群组）：URI 按首段 <code>platform_id</code>、末段仓库名、
+  中间段拼回 <code>owner</code> 解析（至少 3 段）。</li>
+<li>资源只读本地配置与仓库缓存，<strong>不发起任何平台网络请求</strong>；内容类型 <code>application/json</code>，
+  文本为格式化 JSON，凭据段与令牌一律脱敏。</li>
+<li>未知 URI、平台不存在或仓库不在缓存 → JSON-RPC <code>-32602</code>（<code>error.data.uri</code> 带请求 URI）。</li>
+<li><code>resources/read</code> 返回 <code>{contents: [{uri, mimeType: "application/json", text: &lt;JSON&gt;}]}</code>。</li>
+</ul>
+<h3 id="106">10.6 安全与部署约束<a class="headerlink" href="#106" title="Permanent link">&para;</a></h3>
+<ul>
+<li>MCP 令牌脱敏、日志与错误文案不得出现明文令牌；生成响应仅返回一次明文（详见 §8）。</li>
+<li>公网部署应经 TLS 反向代理暴露 <code>/mcp</code>；同机/内网访问可直连。</li>
+<li>默认关闭（未配置令牌时拒绝一切 <code>/mcp</code> 请求）；启用后在全局设置弹窗生成令牌或经
+  <code>MIRGIT_MCP_TOKEN</code> / <code>mcp_token</code> 配置。</li>
 </ul>
 
 
@@ -1440,7 +1747,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
       <script id="__config" type="application/json">{"annotate":null,"base":"..","features":["announce.dismiss","content.code.annotate","content.code.copy","content.code.select","content.footnote.tooltips","content.tabs.link","content.tooltips","navigation.footer","navigation.indexes","navigation.instant","navigation.instant.prefetch","navigation.path","navigation.sections","navigation.top","navigation.tracking","search.highlight"],"redirect":null,"search":"../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"已复制","clipboard.copy":"复制","clipboard.error":"Could not copy to clipboard","search.result.more.one":"在该页上还有 1 个符合条件的结果","search.result.more.other":"在该页上还有 # 个符合条件的结果","search.result.none":"没有找到符合条件的结果","search.result.one":"找到 1 个符合条件的结果","search.result.other":"# 个符合条件的结果","search.result.placeholder":"键入以开始搜索","search.result.term.missing":"缺少","select.version":"选择当前版本"},"version":null}</script>
     
     
-      <script src="../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     
