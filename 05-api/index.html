@@ -1287,6 +1287,11 @@ Bearer 令牌认证而非会话 Cookie。</p>
 <td><code>request_timeout_secs</code></td>
 <td>1–600 校验，立即生效并落库</td>
 </tr>
+<tr>
+<td><code>update_platform</code></td>
+<td><code>id</code>、<code>name?</code>、<code>web_url?</code>、<code>username?</code>、<code>team_prefix?</code>、<code>token?</code>、<code>web_token?</code>、<code>org_map?</code></td>
+<td>部分更新平台信息（含网页令牌）；省略字段与空令牌串沿用原值，返回脱敏平台视图</td>
+</tr>
 </tbody>
 </table>
 <p>成功结果：<code>{content: [{type: "text", text: &lt;格式化 JSON&gt;}], structuredContent?: …}</code>；

@@ -1571,7 +1571,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 </tr>
 <tr>
 <td><code>tools/list</code></td>
-<td>返回 12 个工具定义（<code>name</code>、<code>description</code>、<code>inputSchema</code>、<code>annotations</code>）</td>
+<td>返回 15 个工具定义（<code>name</code>、<code>description</code>、<code>inputSchema</code>、<code>annotations</code>）</td>
 </tr>
 <tr>
 <td><code>tools/call</code></td>
@@ -1704,6 +1704,24 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <td>写 / 幂等 / 非破坏</td>
 <td>1–600 校验；立即生效并落库；返回 <code>{request_timeout_secs}</code></td>
 </tr>
+<tr>
+<td><code>update_platform</code></td>
+<td><code>id</code>, <code>name?</code>, <code>web_url?</code>, <code>username?</code>, <code>team_prefix?</code>, <code>token?</code>, <code>web_token?</code>, <code>org_map?</code></td>
+<td>写 / 幂等 / 非破坏</td>
+<td>部分更新平台信息；<code>id</code> 必填，省略字段沿用原值，空令牌串沿用原值，<code>org_map</code> 传数组则整体覆盖；与 Web 端共用 <code>tasks::execute_save_platform</code>；返回脱敏 <code>PlatformView</code>（不含明文令牌，网页令牌仅以 <code>has_web_token</code> 表示存在性）</td>
+</tr>
+<tr>
+<td><code>create_platform</code></td>
+<td><code>name</code>、<code>platform_type</code>、<code>token</code>、<code>base_url?</code>、<code>web_url?</code>、<code>username?</code>、<code>team_prefix?</code>、<code>web_token?</code>、<code>org_map?</code></td>
+<td>写 / 非幂等 / 非破坏</td>
+<td>新增平台条目；<code>platform_type</code> 为小写枚举（<code>gitea</code>/<code>forgejo</code>/<code>gitlab</code>/<code>github</code>/<code>atomgit</code>/<code>cnb</code>/<code>codeup</code>）；<code>base_url</code>/<code>web_url</code> 省略时用官方预设；与 Web 端共用 <code>tasks::execute_save_platform</code>；返回脱敏 <code>PlatformView</code></td>
+</tr>
+<tr>
+<td><code>delete_platform</code></td>
+<td><code>id</code>、<code>confirm: bool</code></td>
+<td>写 / 非幂等 / <strong>破坏</strong></td>
+<td><strong>不可逆</strong>；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code>（提示需 <code>confirm=true</code>）且零副作用；删除平台并清理仓库缓存；与 Web 端共用 <code>tasks::execute_delete_platform</code>；返回 <code>{deleted: true, id}</code></td>
+</tr>
 </tbody>
 </table>
 <ul>
@@ -1712,7 +1730,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   （<code>readOnlyHint</code>/<code>idempotentHint</code>/<code>destructiveHint</code>）与实现一致。</li>
 <li>参数缺失、类型错、空串必填项等 → <code>isError: true</code> 中文原因；未知工具名 → <code>-32602</code>。</li>
 <li><code>create_repo</code> 为单步明确操作，不做 Web 端「检测→确认→创建」两步流程，也不去重；已存在时透传平台错误。</li>
-<li>不提供平台条目增删改工具（平台条目含令牌，属敏感配置，仅经 Web 设置界面维护）。</li>
+<li>平台条目增删改查均已提供（<code>list_platforms</code>、<code>create_platform</code>、<code>update_platform</code>、<code>delete_platform</code>），结果中的令牌一律脱敏。</li>
 </ul>
 <h3 id="105">10.5 资源（只读本地缓存）<a class="headerlink" href="#105" title="Permanent link">&para;</a></h3>
 <ul>

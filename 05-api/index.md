@@ -162,6 +162,7 @@ curl -X POST http://127.0.0.1:18686/mcp \
 | `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 添加镜像，复用全部前置校验 |
 | `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 移除镜像 |
 | `update_settings` | `request_timeout_secs` | 1–600 校验，立即生效并落库 |
+| `update_platform` | `id`、`name?`、`web_url?`、`username?`、`team_prefix?`、`token?`、`web_token?`、`org_map?` | 部分更新平台信息（含网页令牌）；省略字段与空令牌串沿用原值，返回脱敏平台视图 |
 
 成功结果：`{content: [{type: "text", text: <格式化 JSON>}], structuredContent?: …}`； 失败结果：`{content: [{type: "text", text: "错误：…"}], isError: true}`。 `platform_id` 缺省取当前选中平台，显式传入不改变 Web 端选中态。
 
