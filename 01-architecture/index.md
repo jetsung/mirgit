@@ -30,7 +30,7 @@ flowchart LR
 | `models.rs` | 强类型模型：`PlatformEntry`、`RepoSummary` / `RepoDetails`、`PushMirrorInfo`、`RepoMetadataUpdate` 等 |
 | `logic.rs` | 纯业务函数：地址预设、镜像路径推导、组织名映射、搜索/排序、脱敏、仓库搜索排序 |
 | `commands.rs` | handler 共用纯函数与对外 DTO：`PlatformView`（脱敏）、`PlatformDraft`、`build_platform`、`reorder_platforms_in_place` |
-| `tasks.rs` | 异步任务：刷新仓库、拉详情、更新元数据、删除仓库、镜像列表/增删、目标检测/建仓；结果经事件回推 |
+| `tasks.rs` | 异步任务：刷新仓库、拉详情、更新元数据、删除仓库、迁移仓库、镜像列表/增删、目标检测/建仓；结果经事件回推 |
 | `events.rs` | SSE 事件常量与载荷结构；`sanitize_mirrors` / `sanitize_repos` 剥除镜像 URL 凭据 |
 | `providers/` | 平台适配器：`GitProvider` trait + 七个实现 + 工厂 `for_entry` |
 | `web/mod.rs` | 路由装配、REST handler 薄壳、SSE、静态资源（rust-embed / 多页映射 / MIME） |
@@ -38,7 +38,7 @@ flowchart LR
 
 ## 状态与并发模型
 
-- **`SharedState`**：`holder`（`Arc<Mutex<AppStateHolder>>`：平台列表、设置、仓库 缓存、选中平台、删除/镜像互斥标志）+ `db`（sqlx 连接池）+ `hub`（`EventHub`）。
+- **`SharedState`**：`holder`（`Arc<Mutex<AppStateHolder>>`：平台列表、设置、仓库 缓存、选中平台、删除/迁移/镜像互斥标志）+ `db`（sqlx 连接池）+ `hub`（`EventHub`）。
 - **锁不跨 `.await`**：任务体与 handler 在锁内完成校验与内存变更、`clone()` 快照后 立即释放锁，落库与网络请求在锁外执行。
 - **落盘失败回滚**：内存状态变更后写库失败时回退内存并返回错误提示。
 - **`EventHub`**：`tokio::sync::broadcast`（容量 256），无订阅者时丢弃；SSE 客户端 断开即关闭，不重放。消息格式 `"{event_name}|{json_body}"`。
@@ -54,6 +54,7 @@ flowchart LR
 | `repo-details-loaded` | `{platform_id, details}` | 单仓库详情加载完成 |
 | `repo-updated` | `{platform_id, details}` | 元数据更新完成并同步回列表 |
 | `repo-deleted` | `{platform_id, owner, name}` | 远端仓库删除完成 |
+| `repo-transferred` | `{platform_id, owner, name, new_owner, new_full_name}` | 远端仓库迁移完成（列表行就地更新） |
 | `mirrors-loaded` | `{platform_id, owner, repo_path, mirrors, source}` | 镜像列表或增删后的收尾刷新 |
 | `target-repo-checked` | `{target_platform_id, path, exists, description}` | 镜像目标仓库存在性检测 |
 | `operation-result` | `{ok, message}` | 通用操作结果 / 错误提示 |
@@ -73,6 +74,7 @@ pub trait GitProvider: Send + Sync {
     async fn repo_exists(&self, owner: &str, name: &str) -> anyhow::Result<bool>;
     async fn create_repo(&self, owner: &str, name: &str, private: bool, description: &str) -> anyhow::Result<()>;
     async fn delete_repo(&self, owner: &str, name: &str) -> anyhow::Result<()>;
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()>;
     // 推送镜像（默认返回「该平台不支持推送镜像配置」）
     async fn list_push_mirrors(&self, owner: &str, repo: &str) -> anyhow::Result<Vec<PushMirrorInfo>>;
     async fn add_push_mirror(&self, owner: &str, repo: &str, mirror_url: &str, force: bool) -> anyhow::Result<()>;

@@ -11,7 +11,6 @@
 | `database_url` | `MIRGIT_DATABASE_URL`（兼容 `DATABASE_URL`，`MIRGIT_` 优先） | 无（默认 SQLite） | 数据库连接 URL：`postgres://…`、`mysql://…` 或 `sqlite://<路径>?mode=rwc` |
 | `cache_url` | `MIRGIT_CACHE_URL`（兼容 `REDIS_URL`，`MIRGIT_` 优先） | 无（仅数据库 `repo_cache` 表） | 仓库缓存同步 URL：`redis://…`、`rediss://…`、`valkey://…`、`valkeys://…` |
 | `admin_password` | `MIRGIT_ADMIN_PASSWORD` | 无 | 预置管理员口令，仅首次创建口令时生效；忘记口令用 `mirgit reset-password` 重置 |
-| `mcp_token` | `MIRGIT_MCP_TOKEN` | 无（使用设置页生成的令牌或关闭） | MCP 访问令牌（启用 `/mcp` 端点）；优先级高于数据库设置中生成的令牌 |
 | — | `MIRGIT_CONFIG` | `./config.toml` | 配置文件路径（仅环境变量） |
 | — | `RUST_LOG` | `info` | 日志级别（tracing `EnvFilter` 语法） |
 
@@ -39,10 +38,6 @@ data_dir = "./data"
 
 # 预置管理员口令（仅首次设置口令时生效；也可用环境变量 MIRGIT_ADMIN_PASSWORD）
 #admin_password = "change-me"
-
-# MCP 访问令牌（配置后启用 /mcp 端点，优先级高于全局设置中生成的令牌；
-# 也可用环境变量 MIRGIT_MCP_TOKEN，环境变量优先；留空/不设置时使用设置页生成的令牌）
-#mcp_token = "mgt-change-me"
 ```
 
 ```bash
@@ -55,8 +50,6 @@ export MIRGIT_DATA_DIR=/var/lib/mirgit
 # export MIRGIT_CACHE_URL='redis://127.0.0.1:6379/0'
 # 也兼容通用别名 REDIS_URL；两者都设置时 MIRGIT_CACHE_URL 优先
 export MIRGIT_ADMIN_PASSWORD='first-login-password'
-# 可选：MCP 访问令牌（也可在全局设置弹窗中生成；环境变量优先级最高）
-# export MIRGIT_MCP_TOKEN='mgt-change-me'
 export RUST_LOG=info
 cargo run --release
 ```
@@ -73,8 +66,6 @@ services:
       # MIRGIT_DATABASE_URL: "postgres://mirgit:change-me@db:5432/mirgit"
       # 仓库缓存同步地址（可选）；留空/未设置时仅使用数据库 repo_cache 表
       # MIRGIT_CACHE_URL: "redis://valkey:6379/0"
-      # MCP 访问令牌（可选）；留空/未设置时使用全局设置中生成的令牌
-      # MIRGIT_MCP_TOKEN: "${MIRGIT_MCP_TOKEN}"
       RUST_LOG: info
     ports:
       - "18686:18686"
@@ -96,7 +87,7 @@ services:
 
 全局设置保存在数据库 `settings` 表（键 `request_timeout_secs`），重启保留； 界面「设置」→「全局设置」保存后立即对之后构建的所有平台客户端生效。
 
-全局设置弹窗同时提供「MCP 服务」区块：显示 `/mcp` 端点地址、令牌状态与来源，可 生成/重置/停用数据库中的 MCP 令牌（键 `mcp_token`，明文仅在生成时展示一次）。 生效令牌来源优先级：环境变量 `MIRGIT_MCP_TOKEN` \> `config.toml` 的 `mcp_token` \> 数据库设置 `mcp_token`；三者均未配置时 `/mcp` 拒绝所有请求（默认关闭）。
+全局设置弹窗同时提供「访问令牌」与「MCP 服务」两个区块：「访问令牌」显示令牌状态，可生成/重置/停用 数据库中的访问令牌（键 `mcp_token`，明文仅在生成时展示一次）；「MCP 服务」显示 `/mcp` 端点地址。令牌只保存在数据库 （不提供环境变量或配置文件配置），以 `Authorization: Bearer <token>` 同时用于 `/mcp` 与受保护的 REST API；未配置时 `/mcp` 拒绝所有请求（默认关闭），REST API 仅接受会话 Cookie。
 
 ## 数据库
 
@@ -154,6 +145,6 @@ MIRGIT_CACHE_URL='redis://valkey:6379/0' \
 >
 > **数据库访问权限**
 >
-> 平台令牌保存在数据库的 `platforms` 表中，MCP 访问令牌保存在 `settings` 表中 （界面与日志中始终脱敏展示）。SQLite 模式下请限制数据目录及 `mirgit.db` 的访问权限； PostgreSQL / MySQL 模式下请限制账号与库的访问权限；备份时一并保护。
+> 平台令牌保存在数据库的 `platforms` 表中，访问令牌保存在 `settings` 表中 （界面与日志中始终脱敏展示）。SQLite 模式下请限制数据目录及 `mirgit.db` 的访问权限； PostgreSQL / MySQL 模式下请限制账号与库的访问权限；备份时一并保护。
 
 会话由 tower-sessions 内存存储承载（Cookie 有效期 24 小时不活动过期）， **服务重启后所有会话失效，需要重新登录**；平台条目与设置不受影响。

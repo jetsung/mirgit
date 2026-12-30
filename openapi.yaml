@@ -7,7 +7,8 @@ info:
 
     所有接口挂于 `/api` 根下（无 `/v1` 前缀）。除认证引导接口（`auth/status`、
     `auth/setup`、`auth/login`、`auth/logout`）、`official-urls/{platform_type}`
-    与 `version` 外，均需会话 Cookie 鉴权（未登录返回 401）。
+    与 `version` 外，均需鉴权：会话 Cookie，或设置页生成的访问令牌
+    （`Authorization: Bearer <token>`，与 `/mcp` 共用）；未认证返回 401。
 
     统一错误响应体（HTTP 400 / 401 / 409 等）：
 
@@ -24,10 +25,10 @@ info:
     （`GET /api/events`，`event: <name>` + JSON 数据）推送。
 
     此外，服务在**根路径** `/mcp`（不在 `/api` 下）提供 MCP（Model Context Protocol）
-    无状态 Streamable HTTP 端点（JSON-RPC 2.0），使用独立 Bearer 令牌认证
-    （`Authorization: Bearer <token>`，来源优先级 `MIRGIT_MCP_TOKEN` > `config.toml`
-    的 `mcp_token` > 设置页生成的数据库令牌）；令牌管理接口在 `/api/mcp` 与
-    `/api/mcp/token`（会话 Cookie 认证）。
+    无状态 Streamable HTTP 端点（JSON-RPC 2.0），使用 Bearer 令牌认证
+    （`Authorization: Bearer <token>`；令牌只保存在数据库 `settings.mcp_token`，由设置页生成，
+    不提供环境变量/配置文件配置）；同一令牌也可用于受保护的 REST API。令牌管理接口在
+    `/api/mcp` 与 `/api/mcp/token`（会话 Cookie 或 Bearer 令牌认证）。
 
     本文档为静态手写描述，接口以源码为准；OpenAPI 供工具链（Swagger UI、
     Postman、代码生成器等）消费。
@@ -39,6 +40,7 @@ servers:
     description: 默认本地监听
 security:
   - cookieAuth: []
+  - bearerAuth: []
 
 tags:
   - name: auth
@@ -283,9 +285,8 @@ paths:
           description: 根地址（管理端点位于 /api 下）
       summary: MCP 服务状态
       description: |
-        返回 MCP 是否启用、当前生效令牌来源与脱敏令牌（`****` + 末 4 位）。
-        来源优先级：`env`（`MIRGIT_MCP_TOKEN`）> `config`（`config.toml` 的
-        `mcp_token`）> `settings`（设置页生成的数据库令牌）；均未配置时
+        返回 MCP 是否启用、令牌来源与脱敏令牌（`****` + 末 4 位）。
+        令牌只来自数据库 `settings.mcp_token`（设置页生成）；未配置时
         `enabled=false`、`source=none`、`masked_token` 为空串。
       operationId: getMcpSettings
       responses:
@@ -312,7 +313,7 @@ paths:
       description: |
         生成新的随机令牌（`mgt_` + 64 位十六进制）并写入数据库 `settings.mcp_token`。
         响应中的明文 `token` **仅本次返回一次**，此后只能经 `GET /api/mcp` 读取脱敏值。
-        环境变量或配置文件来源优先时，`source` 仍报告实际生效来源（数据库令牌暂不生效）。
+        同一令牌可用于 `/mcp` 与受保护的 REST API 的 Bearer 认证。
       operationId: generateMcpToken
       responses:
         '200':
@@ -334,8 +335,8 @@ paths:
           description: 根地址（管理端点位于 /api 下）
       summary: 停用（清除）数据库 MCP 令牌
       description: |
-        删除数据库 `settings.mcp_token`；环境变量或配置文件来源不受影响。
-        清除后若没有其他来源，`/mcp` 端点拒绝所有请求（401）。
+        删除数据库 `settings.mcp_token`。
+        清除后 `/mcp` 端点与 Bearer API 鉴权均拒绝该令牌（401）。
       operationId: deleteMcpToken
       responses:
         '200':
@@ -616,6 +617,52 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /transfer-repo:
+    post:
+      tags: [repos]
+      summary: 迁移远端仓库归属（异步）
+      description: |
+        派发仓库迁移任务；与删除共享互斥，迁移或删除进行中时返回 400 中文文案。
+        成功后经 SSE `repo-transferred` 推送并就地更新列表行（失败经 `operation-result`）；
+        非法目标（空/含空白/与当前归属相同）校验失败零请求。
+      operationId: transferRepo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRepoPayload'
+            example:
+              owner: alice
+              name: demo
+              new_owner: acme
+      responses:
+        '200':
+          description: 任务已派发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /repo-transferring:
+    get:
+      tags: [repos]
+      summary: 仓库迁移互斥状态
+      operationId: getRepoTransferring
+      responses:
+        '200':
+          description: 是否正在执行仓库迁移
+          content:
+            application/json:
+              schema:
+                type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   # ============================================================
   # 推送镜像 /mirrors ...
   # ============================================================
@@ -793,6 +840,7 @@ paths:
         - `repo-details-loaded` → RepoDetailsLoadedEvent
         - `repo-updated` → RepoUpdatedEvent
         - `repo-deleted` → RepoDeletedEvent
+        - `repo-transferred` → RepoTransferredEvent
         - `mirrors-loaded` → MirrorsLoadedEvent
         - `target-repo-checked` → TargetRepoCheckedEvent
         - `operation-result` → OperationResultEvent
@@ -924,7 +972,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: 'MCP 访问令牌（`Authorization: Bearer <token>`）；来源优先级：`MIRGIT_MCP_TOKEN` 环境变量 > `config.toml` 的 `mcp_token` > 设置页生成的数据库令牌。仅用于根路径 `/mcp`。'
+      description: '访问令牌（`Authorization: Bearer <token>`）：设置页生成并保存于数据库 `settings.mcp_token`，同时用于根路径 `/mcp` 与受保护的 REST API。'
 
   responses:
     BadRequest:
@@ -937,14 +985,14 @@ components:
             ok: false
             message: 平台名称「Main」已存在
     Unauthorized:
-      description: 未登录或会话已过期
+      description: '未登录、会话已过期或访问令牌无效（附带 `WWW-Authenticate: Bearer`）'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
           example:
             ok: false
-            message: 未登录或会话已过期
+            message: 未登录、会话已过期或访问令牌无效
     InternalError:
       description: 服务端内部错误
       content:
@@ -1139,8 +1187,8 @@ components:
           description: 是否已配置生效的 MCP 令牌（false = MCP 关闭）
         source:
           type: string
-          enum: [env, config, settings, none]
-          description: 生效令牌来源（env=环境变量、config=配置文件、settings=数据库设置、none=未配置）
+          enum: [settings, none]
+          description: 令牌来源（settings=设置页生成的数据库令牌、none=未配置）
         masked_token:
           type: string
           description: 生效令牌脱敏值（`****` + 末 4 位；未启用时为空串）
@@ -1158,8 +1206,8 @@ components:
           description: 新令牌的脱敏值（`****` + 末 4 位）
         source:
           type: string
-          enum: [env, config, settings, none]
-          description: 当前实际生效令牌来源（env/config 优先时数据库令牌暂不生效）
+          enum: [settings, none]
+          description: 令牌来源（settings=设置页生成的数据库令牌、none=未配置）
       required: [token, masked_token, source]
 
     McpJsonRpcRequest:
@@ -1234,6 +1282,20 @@ components:
           type: string
           description: 仓库名
       required: [owner, name]
+
+    TransferRepoPayload:
+      type: object
+      properties:
+        owner:
+          type: string
+          description: 仓库当前归属（用户/组织，可含多段）
+        name:
+          type: string
+          description: 仓库名
+        new_owner:
+          type: string
+          description: 目标归属（用户/组织，可含多段路径如 group/sub）
+      required: [owner, name, new_owner]
 
     RepoMetadataUpdate:
       type: object
@@ -1515,6 +1577,22 @@ components:
         name:
           type: string
       required: [platform_id, owner, name]
+
+    RepoTransferredEvent:
+      type: object
+      description: '`repo-transferred` 事件：远端仓库已迁移（owner/name 为旧身份，new_owner/new_full_name 为新身份）'
+      properties:
+        platform_id:
+          type: string
+        owner:
+          type: string
+        name:
+          type: string
+        new_owner:
+          type: string
+        new_full_name:
+          type: string
+      required: [platform_id, owner, name, new_owner, new_full_name]
 
     MirrorsLoadedEvent:
       type: object

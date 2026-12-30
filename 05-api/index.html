@@ -552,10 +552,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#cookie" class="md-nav__link">
+  <a href="#cookie-bearer" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        令牌管理（会话 Cookie）
+        令牌管理（会话 Cookie 或 Bearer 令牌）
       </span>
     </span>
   </a>
@@ -764,10 +764,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#cookie" class="md-nav__link">
+  <a href="#cookie-bearer" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        令牌管理（会话 Cookie）
+        令牌管理（会话 Cookie 或 Bearer 令牌）
       </span>
     </span>
   </a>
@@ -861,11 +861,14 @@
 <code>/api</code> 下），使用 Bearer 令牌认证而非会话 Cookie（见下文「MCP 服务」）。
 除认证引导接口（<code>auth/status</code>、
 <code>auth/setup</code>、<code>auth/login</code>、<code>auth/logout</code>）、<code>official-urls/{type}</code> 与 <code>version</code>
-外均需会话 Cookie 鉴权（未登录返回 401）。错误响应统一为：</p>
+外均需鉴权：会话 Cookie，或设置页生成的访问令牌
+（<code>Authorization: Bearer &lt;token&gt;</code>，与 <code>/mcp</code> 共用同一令牌）；未认证返回 401。
+错误响应统一为：</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="nt">"ok"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"平台名称「Main」已存在"</span><span class="p">}</span>
 </span></code></pre></div>
 <p>HTTP 400 表示业务校验失败（<code>message</code> 为中文原因，平台错误亦透传平台原文）；
-401 未登录或会话过期；409 用于认证状态冲突（口令已设置 / 尚未设置）。
+401 未登录、会话过期或访问令牌无效（附带 <code>WWW-Authenticate: Bearer</code>）；409 用于认证状态冲突
+（口令已设置 / 尚未设置）。
 JSON 请求体解析失败同样返回 400 + 上述错误体。</p>
 <h2 id="apiauth">认证（/api/auth）<a class="headerlink" href="#apiauth" title="Permanent link">&para;</a></h2>
 <table>
@@ -1018,10 +1021,21 @@ JSON 请求体解析失败同样返回 400 + 上述错误体。</p>
 <td><code>/api/repo-deleting</code></td>
 <td>删除互斥状态（布尔值）</td>
 </tr>
+<tr>
+<td>POST</td>
+<td><code>/api/transfer-repo</code></td>
+<td>迁移仓库归属：<code>{owner, name, new_owner}</code>（与删除/迁移互斥）→ SSE <code>repo-transferred</code></td>
+</tr>
+<tr>
+<td>GET</td>
+<td><code>/api/repo-transferring</code></td>
+<td>迁移互斥状态（布尔值）</td>
+</tr>
 </tbody>
 </table>
 <p>任务类接口立即返回 <code>{"ok": true}</code>，执行结果经 SSE 推送；删除进行中再次触发返回
-400「仓库删除进行中」。更新元数据时 <code>description</code> / <code>website</code> 为 <code>null</code> 表示清空。</p>
+400「仓库删除进行中」，迁移与删除共享互斥（迁移进行中返回「仓库迁移进行中」）。
+更新元数据时 <code>description</code> / <code>website</code> 为 <code>null</code> 表示清空。</p>
 <h2 id="_3">推送镜像<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1099,11 +1113,12 @@ JSON 请求体解析失败同样返回 400 + 上述错误体。</p>
 </table>
 <p>服务端不执行任何外部命令（零子进程）；URL 为空返回 400。</p>
 <h2 id="mcp">MCP 服务<a class="headerlink" href="#mcp" title="Permanent link">&para;</a></h2>
-<p>MCP（Model Context Protocol）端点位于<strong>根路径 <code>/mcp</code></strong>（不在 <code>/api</code> 下），使用独立
-Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 <code>/api</code> 下（会话认证）。
+<p>MCP（Model Context Protocol）端点位于<strong>根路径 <code>/mcp</code></strong>（不在 <code>/api</code> 下），使用
+Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 <code>/api</code> 下。同一访问令牌也可用于受保护的
+REST API（<code>Authorization: Bearer &lt;token&gt;</code>）。
 协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：<code>2025-03-26</code> /
 <code>2025-06-18</code> / <code>2025-11-25</code>），不分配 <code>Mcp-Session-Id</code>、不提供 SSE 流与会话删除。</p>
-<h3 id="cookie">令牌管理（会话 Cookie）<a class="headerlink" href="#cookie" title="Permanent link">&para;</a></h3>
+<h3 id="cookie-bearer">令牌管理（会话 Cookie 或 Bearer 令牌）<a class="headerlink" href="#cookie-bearer" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
@@ -1116,7 +1131,7 @@ Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 <code>/api</co
 <tr>
 <td>GET</td>
 <td><code>/api/mcp</code></td>
-<td>状态：<code>{enabled, source, masked_token}</code>；<code>source</code> 取值 <code>env</code> / <code>config</code> / <code>settings</code> / <code>none</code>，<code>masked_token</code> 仅末 4 位可见（未启用为空串）</td>
+<td>状态：<code>{enabled, source, masked_token}</code>；<code>source</code> 取值 <code>settings</code> / <code>none</code>，<code>masked_token</code> 仅末 4 位可见（未启用为空串）</td>
 </tr>
 <tr>
 <td>POST</td>
@@ -1126,13 +1141,14 @@ Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 <code>/api</co
 <tr>
 <td>DELETE</td>
 <td><code>/api/mcp/token</code></td>
-<td>清除数据库中的令牌：<code>{ok: true}</code>（环境变量/配置文件来源不受影响）</td>
+<td>清除数据库中的令牌：<code>{ok: true}</code>（清除后 <code>/mcp</code> 与 Bearer API 鉴权均失效）</td>
 </tr>
 </tbody>
 </table>
-<p>生效令牌优先级：<code>MIRGIT_MCP_TOKEN</code>（环境变量）&gt; <code>config.toml</code> 的 <code>mcp_token</code> &gt;
-数据库 <code>settings.mcp_token</code>（设置页生成）；三者皆无时 <code>/mcp</code> 返回 401。</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># 生成 MCP 令牌（需先登录，cookie.txt 见上文）</span>
+<p>令牌只保存在数据库 <code>settings.mcp_token</code>（设置页生成，不提供环境变量或配置文件配置）；
+未配置时 <code>/mcp</code> 返回 401，REST API 仅接受会话 Cookie。同一令牌可用于 <code>/mcp</code> 与
+受保护的 REST API：<code>Authorization: Bearer &lt;token&gt;</code>。</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># 生成访问令牌（需先登录，cookie.txt 见上文）</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>curl<span class="w"> </span>-b<span class="w"> </span>cookie.txt<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://127.0.0.1:18686/api/mcp/token
 </span></code></pre></div>
 <h3 id="post-mcp">端点（POST /mcp）<a class="headerlink" href="#post-mcp" title="Permanent link">&para;</a></h3>
@@ -1209,6 +1225,11 @@ Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 <code>/api</co
 <td><code>delete_repo</code></td>
 <td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>confirm</code></td>
 <td>不可逆；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code> 且零请求</td>
+</tr>
+<tr>
+<td><code>transfer_repo</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>new_owner</code>、<code>confirm</code></td>
+<td>迁移仓库归属（支持多段目标路径）；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code> 且零请求；与删除/迁移互斥</td>
 </tr>
 <tr>
 <td><code>list_mirrors</code></td>
@@ -1323,6 +1344,11 @@ AtomGit 镜像排队）可能耗时数十秒，客户端超时需相应放宽。
 <td><code>repo-deleted</code></td>
 <td><code>{platform_id, owner, name}</code></td>
 <td>远端仓库删除完成</td>
+</tr>
+<tr>
+<td><code>repo-transferred</code></td>
+<td><code>{platform_id, owner, name, new_owner, new_full_name}</code></td>
+<td>远端仓库迁移完成（<code>owner</code>/<code>name</code> 为旧身份，<code>new_owner</code>/<code>new_full_name</code> 为新身份）</td>
 </tr>
 <tr>
 <td><code>mirrors-loaded</code></td>

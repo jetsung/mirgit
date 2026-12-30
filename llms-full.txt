@@ -6,13 +6,13 @@
 
 # MirGit
 
-MirGit 是多平台 Git 仓库纯 API 管理器：把 Gitea、Forgejo、GitLab、GitHub、 AtomGit、CNB、云效 Codeup 七类 Git 托管平台聚合到一个界面，统一查看仓库、 编辑元数据、管理推送镜像与目标仓库生命周期（校验 / 建仓 / 删除）。所有仓库 操作仅通过远程平台 REST API 完成，**绝不执行本地 `git` 命令**；服务端不执行 任何外部命令。前端为 Astro 构建的多页静态站点（编译期经 rust-embed 嵌入二进制）， 单二进制 + SQLite 即可运行。
+MirGit 是多平台 Git 仓库纯 API 管理器：把 Gitea、Forgejo、GitLab、GitHub、 AtomGit、CNB、云效 Codeup 七类 Git 托管平台聚合到一个界面，统一查看仓库、 编辑元数据、迁移归属、管理推送镜像与目标仓库生命周期（校验 / 建仓 / 删除）。所有仓库 操作仅通过远程平台 REST API 完成，**绝不执行本地 `git` 命令**；服务端不执行 任何外部命令。前端为 Astro 构建的多页静态站点（编译期经 rust-embed 嵌入二进制）， 单二进制 + SQLite 即可运行。
 
 ## 能力一览
 
 - **多平台接入**：同一应用可配置多个平台条目（官方站点或自建实例），每个条目 包含名称、平台类型、站点地址、API 基址、用户名与访问令牌；GitHub / AtomGit / Codeup 地址固定，Gitea / Forgejo / CNB / GitLab 提供默认可改地址。
 - **仓库列表**：自动分页拉取当前令牌用户拥有且具备管理权限的仓库，缓存至 SQLite 重启秒开；支持搜索过滤、单列排序与批量勾选。
-- **元数据编辑**：编辑描述、主页与可见性并直推上游平台；删除远端仓库需二次确认 （CNB 附组织管控开关说明与一键跳转）。
+- **元数据编辑**：编辑描述、主页与可见性并直推上游平台；删除远端仓库需二次确认 （CNB 附组织管控开关说明与一键跳转）；可将仓库迁移到其他用户/组织（支持多段 归属路径，迁移与删除互斥）。
 - **推送镜像管理**：AtomGit / Gitea / Forgejo / GitLab 支持配置推送镜像—— 单仓行内添加 / 移除、目标仓库自动检测与建仓、组织名映射、批量设置镜像； GitHub / CNB / Codeup 仓库不能作为镜像载体，但可作为其他平台的镜像目标。
 - **异步与限流退避**：平台请求在 tokio 任务中执行，进度经 SSE 推送；命中速率 限制自动指数退避（3s → 20s 封顶，累计不超过 2 分钟）。
 - **安全**：管理员口令 Argon2id 哈希存储 + 会话 Cookie 鉴权；令牌在界面与日志中 一律脱敏（仅末 4 位可见）。
@@ -187,7 +187,6 @@ mirgit help            # 打印帮助
 | `database_url` | `MIRGIT_DATABASE_URL`（兼容 `DATABASE_URL`，`MIRGIT_` 优先） | 无（默认 SQLite） | 数据库连接 URL：`postgres://…`、`mysql://…` 或 `sqlite://<路径>?mode=rwc` |
 | `cache_url` | `MIRGIT_CACHE_URL`（兼容 `REDIS_URL`，`MIRGIT_` 优先） | 无（仅数据库 `repo_cache` 表） | 仓库缓存同步 URL：`redis://…`、`rediss://…`、`valkey://…`、`valkeys://…` |
 | `admin_password` | `MIRGIT_ADMIN_PASSWORD` | 无 | 预置管理员口令，仅首次创建口令时生效；忘记口令用 `mirgit reset-password` 重置 |
-| `mcp_token` | `MIRGIT_MCP_TOKEN` | 无（使用设置页生成的令牌或关闭） | MCP 访问令牌（启用 `/mcp` 端点）；优先级高于数据库设置中生成的令牌 |
 | — | `MIRGIT_CONFIG` | `./config.toml` | 配置文件路径（仅环境变量） |
 | — | `RUST_LOG` | `info` | 日志级别（tracing `EnvFilter` 语法） |
 
@@ -215,10 +214,6 @@ data_dir = "./data"
 
 # 预置管理员口令（仅首次设置口令时生效；也可用环境变量 MIRGIT_ADMIN_PASSWORD）
 #admin_password = "change-me"
-
-# MCP 访问令牌（配置后启用 /mcp 端点，优先级高于全局设置中生成的令牌；
-# 也可用环境变量 MIRGIT_MCP_TOKEN，环境变量优先；留空/不设置时使用设置页生成的令牌）
-#mcp_token = "mgt-change-me"
 ```
 
 ```bash
@@ -231,8 +226,6 @@ export MIRGIT_DATA_DIR=/var/lib/mirgit
 # export MIRGIT_CACHE_URL='redis://127.0.0.1:6379/0'
 # 也兼容通用别名 REDIS_URL；两者都设置时 MIRGIT_CACHE_URL 优先
 export MIRGIT_ADMIN_PASSWORD='first-login-password'
-# 可选：MCP 访问令牌（也可在全局设置弹窗中生成；环境变量优先级最高）
-# export MIRGIT_MCP_TOKEN='mgt-change-me'
 export RUST_LOG=info
 cargo run --release
 ```
@@ -249,8 +242,6 @@ services:
       # MIRGIT_DATABASE_URL: "postgres://mirgit:change-me@db:5432/mirgit"
       # 仓库缓存同步地址（可选）；留空/未设置时仅使用数据库 repo_cache 表
       # MIRGIT_CACHE_URL: "redis://valkey:6379/0"
-      # MCP 访问令牌（可选）；留空/未设置时使用全局设置中生成的令牌
-      # MIRGIT_MCP_TOKEN: "${MIRGIT_MCP_TOKEN}"
       RUST_LOG: info
     ports:
       - "18686:18686"
@@ -272,7 +263,7 @@ services:
 
 全局设置保存在数据库 `settings` 表（键 `request_timeout_secs`），重启保留； 界面「设置」→「全局设置」保存后立即对之后构建的所有平台客户端生效。
 
-全局设置弹窗同时提供「MCP 服务」区块：显示 `/mcp` 端点地址、令牌状态与来源，可 生成/重置/停用数据库中的 MCP 令牌（键 `mcp_token`，明文仅在生成时展示一次）。 生效令牌来源优先级：环境变量 `MIRGIT_MCP_TOKEN` \> `config.toml` 的 `mcp_token` \> 数据库设置 `mcp_token`；三者均未配置时 `/mcp` 拒绝所有请求（默认关闭）。
+全局设置弹窗同时提供「访问令牌」与「MCP 服务」两个区块：「访问令牌」显示令牌状态，可生成/重置/停用 数据库中的访问令牌（键 `mcp_token`，明文仅在生成时展示一次）；「MCP 服务」显示 `/mcp` 端点地址。令牌只保存在数据库 （不提供环境变量或配置文件配置），以 `Authorization: Bearer <token>` 同时用于 `/mcp` 与受保护的 REST API；未配置时 `/mcp` 拒绝所有请求（默认关闭），REST API 仅接受会话 Cookie。
 
 ## 数据库
 
@@ -330,7 +321,7 @@ MIRGIT_CACHE_URL='redis://valkey:6379/0' \
 >
 > **数据库访问权限**
 >
-> 平台令牌保存在数据库的 `platforms` 表中，MCP 访问令牌保存在 `settings` 表中 （界面与日志中始终脱敏展示）。SQLite 模式下请限制数据目录及 `mirgit.db` 的访问权限； PostgreSQL / MySQL 模式下请限制账号与库的访问权限；备份时一并保护。
+> 平台令牌保存在数据库的 `platforms` 表中，访问令牌保存在 `settings` 表中 （界面与日志中始终脱敏展示）。SQLite 模式下请限制数据目录及 `mirgit.db` 的访问权限； PostgreSQL / MySQL 模式下请限制账号与库的访问权限；备份时一并保护。
 
 会话由 tower-sessions 内存存储承载（Cookie 有效期 24 小时不活动过期）， **服务重启后所有会话失效，需要重新登录**；平台条目与设置不受影响。
 
@@ -457,7 +448,7 @@ flowchart LR
 | `models.rs` | 强类型模型：`PlatformEntry`、`RepoSummary` / `RepoDetails`、`PushMirrorInfo`、`RepoMetadataUpdate` 等 |
 | `logic.rs` | 纯业务函数：地址预设、镜像路径推导、组织名映射、搜索/排序、脱敏、仓库搜索排序 |
 | `commands.rs` | handler 共用纯函数与对外 DTO：`PlatformView`（脱敏）、`PlatformDraft`、`build_platform`、`reorder_platforms_in_place` |
-| `tasks.rs` | 异步任务：刷新仓库、拉详情、更新元数据、删除仓库、镜像列表/增删、目标检测/建仓；结果经事件回推 |
+| `tasks.rs` | 异步任务：刷新仓库、拉详情、更新元数据、删除仓库、迁移仓库、镜像列表/增删、目标检测/建仓；结果经事件回推 |
 | `events.rs` | SSE 事件常量与载荷结构；`sanitize_mirrors` / `sanitize_repos` 剥除镜像 URL 凭据 |
 | `providers/` | 平台适配器：`GitProvider` trait + 七个实现 + 工厂 `for_entry` |
 | `web/mod.rs` | 路由装配、REST handler 薄壳、SSE、静态资源（rust-embed / 多页映射 / MIME） |
@@ -465,7 +456,7 @@ flowchart LR
 
 ## 状态与并发模型
 
-- **`SharedState`**：`holder`（`Arc<Mutex<AppStateHolder>>`：平台列表、设置、仓库 缓存、选中平台、删除/镜像互斥标志）+ `db`（sqlx 连接池）+ `hub`（`EventHub`）。
+- **`SharedState`**：`holder`（`Arc<Mutex<AppStateHolder>>`：平台列表、设置、仓库 缓存、选中平台、删除/迁移/镜像互斥标志）+ `db`（sqlx 连接池）+ `hub`（`EventHub`）。
 - **锁不跨 `.await`**：任务体与 handler 在锁内完成校验与内存变更、`clone()` 快照后 立即释放锁，落库与网络请求在锁外执行。
 - **落盘失败回滚**：内存状态变更后写库失败时回退内存并返回错误提示。
 - **`EventHub`**：`tokio::sync::broadcast`（容量 256），无订阅者时丢弃；SSE 客户端 断开即关闭，不重放。消息格式 `"{event_name}|{json_body}"`。
@@ -481,6 +472,7 @@ flowchart LR
 | `repo-details-loaded` | `{platform_id, details}` | 单仓库详情加载完成 |
 | `repo-updated` | `{platform_id, details}` | 元数据更新完成并同步回列表 |
 | `repo-deleted` | `{platform_id, owner, name}` | 远端仓库删除完成 |
+| `repo-transferred` | `{platform_id, owner, name, new_owner, new_full_name}` | 远端仓库迁移完成（列表行就地更新） |
 | `mirrors-loaded` | `{platform_id, owner, repo_path, mirrors, source}` | 镜像列表或增删后的收尾刷新 |
 | `target-repo-checked` | `{target_platform_id, path, exists, description}` | 镜像目标仓库存在性检测 |
 | `operation-result` | `{ok, message}` | 通用操作结果 / 错误提示 |
@@ -500,6 +492,7 @@ pub trait GitProvider: Send + Sync {
     async fn repo_exists(&self, owner: &str, name: &str) -> anyhow::Result<bool>;
     async fn create_repo(&self, owner: &str, name: &str, private: bool, description: &str) -> anyhow::Result<()>;
     async fn delete_repo(&self, owner: &str, name: &str) -> anyhow::Result<()>;
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()>;
     // 推送镜像（默认返回「该平台不支持推送镜像配置」）
     async fn list_push_mirrors(&self, owner: &str, repo: &str) -> anyhow::Result<Vec<PushMirrorInfo>>;
     async fn add_push_mirror(&self, owner: &str, repo: &str, mirror_url: &str, force: bool) -> anyhow::Result<()>;
@@ -588,17 +581,18 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
 ### Gitea / Forgejo
 
 - 自建或官方实例均可；API 基址可填站点根或带 `/api/v1`（自动归一化）。
-- 令牌需要仓库读写权限；删除仓库需对应删除权限。Forgejo 为独立实现（已从 Gitea 硬分叉），端点当前与 Gitea v1 一致。
+- 令牌需要仓库读写权限；删除仓库需对应删除权限；迁移仓库需仓库管理员权限。 Forgejo 为独立实现（已从 Gitea 硬分叉），端点当前与 Gitea v1 一致。
 - 推送镜像创建载荷固定 `interval = "0"`（不做周期重推）且 `sync_on_commit = true` （提交触发同步）；写操作失败文案透传平台响应体原因（管理员策略、地址白名单、 权限不足等）。
 
 ### GitLab
 
-- 令牌需 **`api` scope**（只读 scope 会导致写操作 403）；删除需 Owner 权限 （删除返回 202 即成功，项目进入回收站）。
+- 令牌需 **`api` scope**（只读 scope 会导致写操作 403）；删除需 Owner 权限 （删除返回 202 即成功，项目进入回收站）；迁移需 `api` scope 且通常需要 Owner 权限（目标命名空间用多段路径原样提交）。
 - 路径参数整体 URL 编码（`/` → `%2F`）；owner 非配置用户名时经 `/namespaces` 匹配 `namespace_id`。主页（website）字段 GitLab 不支持更新。
 
 ### GitHub
 
 - 令牌需仓库读写权限；删除仓库需 `delete_repo` scope（或细粒度令牌 Administration: write）；仓库改名后删除请求会跟随 301/307 重定向。
+- 迁移仓库需 admin 权限（经典令牌 `repo` scope 或细粒度令牌 Administration: write）；迁移到个人账号需对方接受。
 - GitHub Enterprise 自建实例请在 API 基址补 `/api/v3`（表单预设固定为官方时， GHE 请用对应自建配置）。
 
 ### AtomGit
@@ -606,17 +600,20 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
 - 需填写 API 令牌（`Authorization: Bearer`）。**推送镜像的创建 / 删除走网页端 内部 API**，还需填写「网页令牌」（`web_token`，从浏览器 F12 中 web-api 请求头 复制）；缺少网页令牌时添加镜像会被拦截并提示。
 - 项目寻址一律用仓库 URL 路径段 `path`（可与显示名 `name` 不同，如显示名 `FlowAnvil` 对应路径 `.github`）；归属取 `namespace.path`（仓库创建者 `owner.login` 在转移后不更新，不作为寻址依据）。
 - 创建推送镜像受平台限速：**滑动一分钟内最多 5 次创建**，客户端在发起前主动 排队等待窗口释放；**单仓同时最多 5 条推送镜像**，已达上限时「添加」禁用， 「移除」仍可用。
+- 迁移仓库需仓库管理权限，目标组织需存在且当前用户对其有权限；仓库按 URL 路径段 `path` 寻址。
 
 ### CNB
 
 - 令牌需 `repo-basic-info:r` 等 scope（scope 不足时平台回 **401** 而非 403， 错误提示同时覆盖 401/403）。
 - 删除仓库需 `repo-delete:rw`，并携带 `x-cnb-identity-ticket` 请求头（应用恒发 空值占位）。CNB 将「通过 Open API 删除组织下资源」归入危险操作且**默认关闭**： 需到 `https://cnb.cool/<组织>/-/settings/groupControl` 开启（删除确认窗提供 说明与一键跳转）。
+- 迁移仓库需 `repo-manage:rw` 与 `repo-code:rw`（不发送 identity ticket 请求头）。
 
 ### Codeup（阿里云云效）
 
 - 鉴权 `x-yunxiao-token`，请求自动附带 `Referer` / `Origin`。建仓按 「组织 → 群组 → 仓库」三步解析；多段 owner 未命中群组时直接报错。
 - **团队前缀**：Codeup 仓库真实路径首段是团队/组织名（如 `团队/org/repo`）， 可在此填写前缀以补全镜像目标路径与自动建仓；留空时退回 `<用户名>/<仓库名>`。
 - 更新使用 `PUT`；删除按「仓库名 + 完整归属路径」解析内部数字 id，响应体需 `result == true` 才算成功。
+- 迁移按内部数字 id 解析源组织、源仓库与目标代码组（多段目标经目标组织 namespace 查询），目标代码组需存在；2xx 且 `success`/`result` 非布尔 `false` 才算成功。
 
 ## 镜像目标路径与组织映射
 
@@ -859,13 +856,13 @@ GitHub 仓库不支持配置推送镜像（不支持作为镜像载体），但�
 >
 > 本页以人工阅读为主；完整的机器可读 OpenAPI 3.0 契约见 [`openapi.yaml`](<https://mirgit.gcli.cn/openapi.yaml>)， 可直接导入 Swagger UI / Postman 等工具链消费。接口行为以源码为准，OpenAPI 供参考。
 
-所有接口挂在 `/api` 根下（无 `/v1` 前缀）；例外是 MCP 端点在**根路径 `/mcp`**（不在 `/api` 下），使用 Bearer 令牌认证而非会话 Cookie（见下文「MCP 服务」）。 除认证引导接口（`auth/status`、 `auth/setup`、`auth/login`、`auth/logout`）、`official-urls/{type}` 与 `version` 外均需会话 Cookie 鉴权（未登录返回 401）。错误响应统一为：
+所有接口挂在 `/api` 根下（无 `/v1` 前缀）；例外是 MCP 端点在**根路径 `/mcp`**（不在 `/api` 下），使用 Bearer 令牌认证而非会话 Cookie（见下文「MCP 服务」）。 除认证引导接口（`auth/status`、 `auth/setup`、`auth/login`、`auth/logout`）、`official-urls/{type}` 与 `version` 外均需鉴权：会话 Cookie，或设置页生成的访问令牌 （`Authorization: Bearer <token>`，与 `/mcp` 共用同一令牌）；未认证返回 401。 错误响应统一为：
 
 ```json
 {"ok": false, "message": "平台名称「Main」已存在"}
 ```
 
-HTTP 400 表示业务校验失败（`message` 为中文原因，平台错误亦透传平台原文）； 401 未登录或会话过期；409 用于认证状态冲突（口令已设置 / 尚未设置）。 JSON 请求体解析失败同样返回 400 + 上述错误体。
+HTTP 400 表示业务校验失败（`message` 为中文原因，平台错误亦透传平台原文）； 401 未登录、会话过期或访问令牌无效（附带 `WWW-Authenticate: Bearer`）；409 用于认证状态冲突 （口令已设置 / 尚未设置）。 JSON 请求体解析失败同样返回 400 + 上述错误体。
 
 ## 认证（/api/auth）
 
@@ -918,8 +915,10 @@ curl -b cookie.txt -X POST http://127.0.0.1:18686/api/platforms \
 | POST | `/api/update-repo` | 更新元数据：`{owner, name, update:{description, website, private}}` → SSE `repo-updated` |
 | POST | `/api/delete-repo` | 删除远端仓库：`{owner, name}`（与刷新互斥）→ SSE `repo-deleted` |
 | GET | `/api/repo-deleting` | 删除互斥状态（布尔值） |
+| POST | `/api/transfer-repo` | 迁移仓库归属：`{owner, name, new_owner}`（与删除/迁移互斥）→ SSE `repo-transferred` |
+| GET | `/api/repo-transferring` | 迁移互斥状态（布尔值） |
 
-任务类接口立即返回 `{"ok": true}`，执行结果经 SSE 推送；删除进行中再次触发返回 400「仓库删除进行中」。更新元数据时 `description` / `website` 为 `null` 表示清空。
+任务类接口立即返回 `{"ok": true}`，执行结果经 SSE 推送；删除进行中再次触发返回 400「仓库删除进行中」，迁移与删除共享互斥（迁移进行中返回「仓库迁移进行中」）。 更新元数据时 `description` / `website` 为 `null` 表示清空。
 
 ## 推送镜像
 
@@ -951,20 +950,20 @@ curl -b cookie.txt -X POST http://127.0.0.1:18686/api/platforms \
 
 ## MCP 服务
 
-MCP（Model Context Protocol）端点位于**根路径 `/mcp`**（不在 `/api` 下），使用独立 Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 `/api` 下（会话认证）。 协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：`2025-03-26` / `2025-06-18` / `2025-11-25`），不分配 `Mcp-Session-Id`、不提供 SSE 流与会话删除。
+MCP（Model Context Protocol）端点位于**根路径 `/mcp`**（不在 `/api` 下），使用 Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 `/api` 下。同一访问令牌也可用于受保护的 REST API（`Authorization: Bearer <token>`）。 协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：`2025-03-26` / `2025-06-18` / `2025-11-25`），不分配 `Mcp-Session-Id`、不提供 SSE 流与会话删除。
 
-### 令牌管理（会话 Cookie）
+### 令牌管理（会话 Cookie 或 Bearer 令牌）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/mcp` | 状态：`{enabled, source, masked_token}`；`source` 取值 `env` / `config` / `settings` / `none`，`masked_token` 仅末 4 位可见（未启用为空串） |
+| GET | `/api/mcp` | 状态：`{enabled, source, masked_token}`；`source` 取值 `settings` / `none`，`masked_token` 仅末 4 位可见（未启用为空串） |
 | POST | `/api/mcp/token` | 生成并保存新令牌：`{token, masked_token, source}`；明文 `token` **仅本次返回一次** |
-| DELETE | `/api/mcp/token` | 清除数据库中的令牌：`{ok: true}`（环境变量/配置文件来源不受影响） |
+| DELETE | `/api/mcp/token` | 清除数据库中的令牌：`{ok: true}`（清除后 `/mcp` 与 Bearer API 鉴权均失效） |
 
-生效令牌优先级：`MIRGIT_MCP_TOKEN`（环境变量）\> `config.toml` 的 `mcp_token` \> 数据库 `settings.mcp_token`（设置页生成）；三者皆无时 `/mcp` 返回 401。
+令牌只保存在数据库 `settings.mcp_token`（设置页生成，不提供环境变量或配置文件配置）； 未配置时 `/mcp` 返回 401，REST API 仅接受会话 Cookie。同一令牌可用于 `/mcp` 与 受保护的 REST API：`Authorization: Bearer <token>`。
 
 ```bash
-# 生成 MCP 令牌（需先登录，cookie.txt 见上文）
+# 生成访问令牌（需先登录，cookie.txt 见上文）
 curl -b cookie.txt -X POST http://127.0.0.1:18686/api/mcp/token
 ```
 
@@ -1004,6 +1003,7 @@ curl -X POST http://127.0.0.1:18686/mcp \
 | `update_repo` | `platform_id?`、`owner`、`name`、`description?`、`website?`、`private` | 更新元数据并返回最新详情（空串/null 清空描述与主页） |
 | `create_repo` | `platform_id`、`path`、`private?`、`description?` | 目标平台建仓，不自动设置镜像 |
 | `delete_repo` | `platform_id?`、`owner`、`name`、`confirm` | 不可逆；`confirm` 非 `true` 时返回 `isError` 且零请求 |
+| `transfer_repo` | `platform_id?`、`owner`、`name`、`new_owner`、`confirm` | 迁移仓库归属（支持多段目标路径）；`confirm` 非 `true` 时返回 `isError` 且零请求；与删除/迁移互斥 |
 | `list_mirrors` | `platform_id?`、`owner`、`repo_path` | 镜像列表（URL 脱敏）；不支持推送镜像的平台返回 `isError` |
 | `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 添加镜像，复用全部前置校验 |
 | `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 移除镜像 |
@@ -1059,6 +1059,7 @@ data: {"ok":false,"message":"…"}
 | `repo-details-loaded` | `{platform_id, details}` | 单仓库详情加载完成 |
 | `repo-updated` | `{platform_id, details}` | 元数据更新完成（同步后的最新详情） |
 | `repo-deleted` | `{platform_id, owner, name}` | 远端仓库删除完成 |
+| `repo-transferred` | `{platform_id, owner, name, new_owner, new_full_name}` | 远端仓库迁移完成（`owner`/`name` 为旧身份，`new_owner`/`new_full_name` 为新身份） |
 | `mirrors-loaded` | `{platform_id, owner, repo_path, mirrors, source}` | 镜像列表或增删后的刷新（`source`: `list` / `action`） |
 | `target-repo-checked` | `{target_platform_id, path, exists, description}` | 目标仓库存在性检测结果 |
 | `operation-result` | `{ok, message}` | 通用操作结果 / 错误提示 |
@@ -1087,7 +1088,7 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 
 - 载体：**数据库**（默认 SQLite `<data_dir>/mirgit.db`；可通过 `database_url` / `MIRGIT_DATABASE_URL`（兼容通用别名 `DATABASE_URL`，`MIRGIT_` 优先）使用 PostgreSQL 或 MySQL，URL 形如 `postgres://…`、`mysql://…`、`sqlite://<路径>?mode=rwc`）； 平台条目、全局设置与 管理员口令哈希落库，不读写本地 JSON 配置文件；仓库缓存见 §3。
 - 各后端维护各自的迁移脚本（`sqlite` / `postgres` / `mysql` 目录）；启动时按后端执行迁移。
-- 平台条目结构见 §4；全局设置（如 `request_timeout_secs`、`mcp_token`）以键值形式存放。 其中 `mcp_token` 为设置页生成的 MCP 访问令牌（可被配置文件 `mcp_token` / 环境变量 `MIRGIT_MCP_TOKEN` 覆盖，来源优先级见 §10.3）。
+- 平台条目结构见 §4；全局设置（如 `request_timeout_secs`、`mcp_token`）以键值形式存放。 其中 `mcp_token` 为设置页生成的访问令牌（只保存在数据库，不提供环境变量/配置文件入口； 同时用于 MCP 与 REST API 的 Bearer 认证，见 §10.3）。
 - **向后兼容**：新增字段必须容许缺失（缺省值）；未知键忽略。
 
 ## 3\. 仓库缓存
@@ -1266,12 +1267,12 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 - 菜单的开合状态是**唯一来源**（由 UI 框架的弹出层自身记忆持有），应用侧不再另设布尔字段。
 - **底部信息栏**：主内容区底部（仓库表下方）居中展示一行信息（参考 unidns）： `© 2026 MirGit · GitHub · AtomGit · Documents`，三个链接依次指向项目 GitHub 仓库、 AtomGit 仓库与文档站 `https://mirgit.gcli.cn`（新窗口打开，`noopener noreferrer`）； 上边框分隔线、弱化色、12px 加粗；链接默认无下划线，悬停时显示下划线并转主题色。 不再有独立的「关于」弹窗。
 - **全局设置弹窗**：使用 `Modal`，标题「全局设置」，唯一字段为**单次 HTTP 请求超时秒数** （输入框 + 范围说明）；合法范围 **1–600 秒**（前端与后端双重校验，非法值窗体内提示且保持打开）， **默认 30 秒**（旧配置文件缺省该字段时回退 30，向后兼容）。该超时是**请求总超时** （从发起连接到响应体读取完成的全程计时，`RequestBuilder::timeout` 实现—— 不能只用 `ClientBuilder::timeout`：那只是空闲超时，服务端持续慢速吐数据时永不触发）， **所有平台 API 请求共用**（列表/详情/更新/删除/镜像等）；保存后**立即生效** （之后构建的所有请求客户端都使用新值）并**落盘持久化**，下次启动保持。 保存成功提示「全局设置已保存：请求超时 N 秒」并关闭窗体。
-- **MCP 服务区块**（同一弹窗内，位于请求超时设置下方）：
-- 展示端点地址 `<当前站点 origin>/mcp`（只读文本，复制由用户自行选取或经复制按钮）；
-- 展示启用状态（已启用 / 未启用）、生效来源（`环境变量 MIRGIT_MCP_TOKEN` / `配置文件 mcp_token` / `设置页生成的令牌` / `未配置`）与脱敏令牌（`****` + 末 4 位）；
-- 来源为环境变量或配置文件时显示只读来源提示（此时生成/清除数据库令牌不改变生效来源）；
-- 操作按钮：生成令牌（来源为 `settings` 时文案为「重置令牌」）与停用令牌（来源为 `settings` 时可用）；生成后**一次性**展示明文令牌与复制按钮（`navigator.clipboard.writeText`， 失败提示「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；
-- 停用后若没有其他来源则 `/mcp` 恢复拒绝所有请求（401）；操作进行中按钮防重入。
+- **访问令牌区块**（同一弹窗内，位于请求超时设置下方，独立于 MCP 服务区块）：
+- 展示启用状态（已启用 / 未启用）、来源（`设置页生成的令牌` / `未配置`）与脱敏令牌 （`****` + 末 4 位）；
+- 操作按钮：生成令牌（来源为 `settings` 时文案为「重置令牌」）与停用令牌；生成后 **一次性**展示明文令牌与复制按钮（`navigator.clipboard.writeText`，失败提示 「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；
+- 同一令牌可用于 `/mcp`、受保护的 REST API 与项目 SKILL（`Authorization: Bearer <token>`）； 停用后 `/mcp` 与 Bearer API 鉴权均恢复拒绝（401）；操作进行中按钮防重入。
+- **MCP 服务区块**（同一弹窗内，位于访问令牌区块下方）：
+- 展示端点地址 `<当前站点 origin>/mcp`（只读文本），并说明请求头携带 `Authorization: Bearer <令牌>`。
 - **与全局提示层的层级关系**：浮出菜单位于普通前景层，全局 toast 的拦截层仍在其上—— toast 显示期间菜单不可点击（与所有前景窗体一致，不为菜单开例外）。
 
 ### 6.9 弹出窗体通用
@@ -1334,7 +1335,7 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 - **打开外部链接的唯一实现**是前端 `api.openInBrowser(url)`（内部 `window.open(url, "_blank", "noopener")`）； 服务端 `/api/open-in-browser` 只校验并回传目标 URL，**零子进程**；UI 里所有 「访问 / 前往设置页」类跳转都必须经它，**不得改用富文本超链接等由界面框架自行唤起浏览器的通道** （约束的抓手是前端跳转函数，不是文案）。
 - 配置文件落盘使用私有权限（0600）；使用 SQLite 时数据库文件位于数据目录，同样应限制访问权限。
 - **忘记口令的运维通道**：`reset-password` 子命令连接配置指向的数据库，交互式输入新口令 （符合口令策略）后覆盖口令哈希，**不校验旧口令**；执行前应停止服务以避免写冲突， 完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。
-- **MCP 访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制）， 生效来源优先级 `MIRGIT_MCP_TOKEN`（环境变量）\> `config.toml` 的 `mcp_token` \> 数据库 `settings.mcp_token`；三者皆无时 `/mcp` 恒返回 401（默认关闭）。明文仅由 `POST /api/mcp/token` 响应返回一次，`GET /api/mcp`、日志、错误文案与事件载荷一律只出现 脱敏值（`****` + 末 4 位）；比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。 `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或 `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。 公网部署应经 TLS 反向代理，避免令牌明文传输。
+- **访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制）， 只保存在数据库 `settings.mcp_token`（由设置页生成，不提供环境变量/配置文件配置）； 未配置时 `/mcp` 恒返回 401（默认关闭）。同一令牌也可经 `Authorization: Bearer` 访问 受保护的 REST API（与 `/mcp` 共用）。明文仅由 `POST /api/mcp/token` 响应返回一次， `GET /api/mcp`、日志、错误文案与事件载荷一律只出现脱敏值（`****` + 末 4 位）； 比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。 `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或 `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。 公网部署应经 TLS 反向代理，避免令牌明文传输。
 
 ## 9\. 错误处理
 
@@ -1362,7 +1363,7 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 | `initialize` | 协议版本协商：支持 `2025-11-25` \> `2025-06-18` \> `2025-03-26`；请求版本在支持列表内原样回显，否则回服务端最高版本；返回 `capabilities: {tools: {}, resources: {}}`、`serverInfo: {name: "mirgit", version: <CARGO_PKG_VERSION>}` 与 `instructions` 用法简述 |
 | `notifications/initialized` | 通知（无 `id`），返回 202 |
 | `ping` | 返回 `result: {}` |
-| `tools/list` | 返回 11 个工具定义（`name`、`description`、`inputSchema`、`annotations`） |
+| `tools/list` | 返回 12 个工具定义（`name`、`description`、`inputSchema`、`annotations`） |
 | `tools/call` | 调用工具：`{name, arguments?}`；未知工具名 → `-32602` |
 | `resources/list` | 返回 2 个静态资源 |
 | `resources/templates/list` | 返回 3 个资源模板 |
@@ -1371,15 +1372,16 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 - 未知方法 → `-32601`；非法请求（非对象、`jsonrpc != "2.0"`、`method` 缺失、`params` 类型错、 `id` 类型非法）→ `-32600`；参数校验失败 → `-32602`。
 - **工具结果格式**：成功为 `{content: [{type: "text", text: <格式化 JSON>}], structuredContent?: <对象或数组>}` （对象/数组结果同时给 `structuredContent`，兼容新旧客户端）；工具业务/参数错误为 `{content: [{type: "text", text: "错误：<中文原因>"}], isError: true}`（不当作 JSON-RPC 错误）。
 - **平台显式化**：工具参数 `platform_id` 缺省时取当前选中平台；显式传入时**不改变** Web 端的 `selected_platform_id`，并跳过「选中平台已切换则丢弃」检查。
-- 所有工具共享 Web 端业务执行路径：`rate_limited!` 限流退避、互斥标志（`mirror_applying` / `repo_deleting`）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致；并发冲突返回清晰中文错误 （如「已有镜像操作执行中，请稍候」「仓库删除进行中」）。
+- 所有工具共享 Web 端业务执行路径：`rate_limited!` 限流退避、互斥标志（`mirror_applying` / `repo_deleting` / `repo_transferring`）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致； 并发冲突返回清晰中文错误（如「已有镜像操作执行中，请稍候」「仓库删除进行中」 「仓库迁移进行中」）。
 
 ### 10.3 认证与 Origin 校验
 
-- 生效令牌来源优先级：**环境变量 `MIRGIT_MCP_TOKEN` \> `config.toml` 的 `mcp_token` \> 数据库 `settings.mcp_token`**；三者皆无时 MCP 视为关闭，`/mcp` 恒返回 401。环境变量/配置文件存在时 设置页展示来源并提示只读；仍允许生成/清除数据库值，但生效来源不变。
+- 令牌只来自数据库 `settings.mcp_token`（设置页生成，不提供环境变量或配置文件配置）； 未配置时 MCP 视为关闭，`/mcp` 恒返回 401。
+- 同一令牌也可经 `Authorization: Bearer <token>` 访问受保护的 REST API（`require_auth` 同时接受会话 Cookie 或 Bearer 令牌）；未配置或停用后 Bearer API 鉴权被拒。
 - 请求头 `Authorization: Bearer <token>`（scheme 大小写不敏感）；缺失、格式错、不匹配或未配置 统一返回 `401` + `WWW-Authenticate: Bearer` + 简短 JSON 错误体，不区分具体原因。
 - 令牌比较使用**常量时间**实现；令牌格式 `mgt_` + 64 位十六进制（约 244 位随机）。
 - **Origin 校验在认证之前**：请求携带 `Origin` 时解析其 `host[:port]` 与请求 `Host` 头比较， 不一致返回 `403`；`Origin: null`、非 `http(s)` scheme 或带路径的 `Origin` 一律 `403`； 不校验 scheme（反代 HTTP/HTTPS 均可用）；**无 `Origin` 头（非浏览器客户端）放行**。 目的为防 DNS rebinding 跨站访问。
-- 令牌管理接口（会话 Cookie 认证，非 Bearer）：`GET /api/mcp`（状态/来源/脱敏令牌）、 `POST /api/mcp/token`（生成并写数据库，**明文仅本次响应返回一次**）、 `DELETE /api/mcp/token`（清除数据库令牌；env/config 来源不受影响）。
+- 令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：`GET /api/mcp`（状态/来源/脱敏令牌， `source` 取值 `settings` / `none`）、`POST /api/mcp/token`（生成并写数据库，**明文仅本次响应 返回一次**）、`DELETE /api/mcp/token`（清除数据库令牌，`/mcp` 与 Bearer API 鉴权均失效）。
 
 ### 10.4 工具清单
 
@@ -1391,7 +1393,8 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 | `get_settings` | 无 | 只读 / 幂等 / 非破坏 | 返回 `{request_timeout_secs}` |
 | `update_repo` | `platform_id?`、`owner`、`name`、`description?`、`website?`、`private: bool` | 写 / 幂等 / 非破坏 | 更新元数据并返回最新详情；`description`/`website` 缺失、`null` 或空白串均视为清空 |
 | `create_repo` | `platform_id`、`path`、`private?: bool=false`、`description?: string=""` | 写 / 非幂等 / 非破坏 | 在目标平台建仓（含 Codeup 路径规范化），不自动设置镜像；返回 `{platform_id, platform_name, path, owner, repo_name}` |
-| `delete_repo` | `platform_id?`、`owner`、`name`、`confirm: bool` | 写 / 非幂等 / **破坏** | **不可逆**；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零请求；与刷新/删除互斥 |
+| `delete_repo` | `platform_id?`、`owner`、`name`、`confirm: bool` | 写 / 非幂等 / **破坏** | **不可逆**；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零请求；与刷新/迁移/删除互斥 |
+| `transfer_repo` | `platform_id?`、`owner`、`name`、`new_owner`、`confirm: bool` | 写 / 非幂等 / **破坏** | 迁移仓库归属（支持多段目标路径）；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零请求；非法目标（空/含空白/与当前归属相同）校验失败零请求；与删除/迁移互斥；返回 `{transferred, platform_id, platform_name, owner, name, new_owner, new_full_name}` |
 | `list_mirrors` | `platform_id?`、`owner`、`repo_path` | 只读 / 幂等 / 非破坏 | 源平台不支持推送镜像时返回 `isError`；返回 `{platform_id, platform_name, owner, repo_path, mirrors}`，镜像 URL 脱敏 |
 | `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 写 / 非幂等 / 非破坏 | 复用全部前置校验（目标平台存在、用户名、AtomGit 网页令牌、单仓 5 条上限、互斥）；返回 `{message, mirrors}`（脱敏） |
 | `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 写 / 非幂等 / **破坏** | 返回 `{message, mirrors}`（脱敏） |
@@ -1420,4 +1423,4 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 
 - MCP 令牌脱敏、日志与错误文案不得出现明文令牌；生成响应仅返回一次明文（详见 §8）。
 - 公网部署应经 TLS 反向代理暴露 `/mcp`；同机/内网访问可直连。
-- 默认关闭（未配置令牌时拒绝一切 `/mcp` 请求）；启用后在全局设置弹窗生成令牌或经 `MIRGIT_MCP_TOKEN` / `mcp_token` 配置。
+- 默认关闭（未配置令牌时拒绝一切 `/mcp` 请求）；启用后在全局设置弹窗生成令牌（令牌也可 用于受保护的 REST API 的 Bearer 认证）。

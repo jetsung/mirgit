@@ -931,8 +931,8 @@
   管理员口令哈希落库，不读写本地 JSON 配置文件；仓库缓存见 §3。</li>
 <li>各后端维护各自的迁移脚本（<code>sqlite</code> / <code>postgres</code> / <code>mysql</code> 目录）；启动时按后端执行迁移。</li>
 <li>平台条目结构见 §4；全局设置（如 <code>request_timeout_secs</code>、<code>mcp_token</code>）以键值形式存放。
-  其中 <code>mcp_token</code> 为设置页生成的 MCP 访问令牌（可被配置文件 <code>mcp_token</code> / 环境变量
-  <code>MIRGIT_MCP_TOKEN</code> 覆盖，来源优先级见 §10.3）。</li>
+  其中 <code>mcp_token</code> 为设置页生成的访问令牌（只保存在数据库，不提供环境变量/配置文件入口；
+  同时用于 MCP 与 REST API 的 Bearer 认证，见 §10.3）。</li>
 <li><strong>向后兼容</strong>：新增字段必须容许缺失（缺省值）；未知键忽略。</li>
 </ul>
 <h2 id="3">3. 仓库缓存<a class="headerlink" href="#3" title="Permanent link">&para;</a></h2>
@@ -1377,15 +1377,17 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   <strong>所有平台 API 请求共用</strong>（列表/详情/更新/删除/镜像等）；保存后<strong>立即生效</strong>
   （之后构建的所有请求客户端都使用新值）并<strong>落盘持久化</strong>，下次启动保持。
   保存成功提示「全局设置已保存：请求超时 N 秒」并关闭窗体。</li>
-<li><strong>MCP 服务区块</strong>（同一弹窗内，位于请求超时设置下方）：</li>
-<li>展示端点地址 <code>&lt;当前站点 origin&gt;/mcp</code>（只读文本，复制由用户自行选取或经复制按钮）；</li>
-<li>展示启用状态（已启用 / 未启用）、生效来源（<code>环境变量 MIRGIT_MCP_TOKEN</code> /
-    <code>配置文件 mcp_token</code> / <code>设置页生成的令牌</code> / <code>未配置</code>）与脱敏令牌（<code>****</code> + 末 4 位）；</li>
-<li>来源为环境变量或配置文件时显示只读来源提示（此时生成/清除数据库令牌不改变生效来源）；</li>
-<li>操作按钮：生成令牌（来源为 <code>settings</code> 时文案为「重置令牌」）与停用令牌（来源为
-    <code>settings</code> 时可用）；生成后<strong>一次性</strong>展示明文令牌与复制按钮（<code>navigator.clipboard.writeText</code>，
-    失败提示「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；</li>
-<li>停用后若没有其他来源则 <code>/mcp</code> 恢复拒绝所有请求（401）；操作进行中按钮防重入。</li>
+<li><strong>访问令牌区块</strong>（同一弹窗内，位于请求超时设置下方，独立于 MCP 服务区块）：</li>
+<li>展示启用状态（已启用 / 未启用）、来源（<code>设置页生成的令牌</code> / <code>未配置</code>）与脱敏令牌
+    （<code>****</code> + 末 4 位）；</li>
+<li>操作按钮：生成令牌（来源为 <code>settings</code> 时文案为「重置令牌」）与停用令牌；生成后
+    <strong>一次性</strong>展示明文令牌与复制按钮（<code>navigator.clipboard.writeText</code>，失败提示
+    「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；</li>
+<li>同一令牌可用于 <code>/mcp</code>、受保护的 REST API 与项目 SKILL（<code>Authorization: Bearer &lt;token&gt;</code>）；
+    停用后 <code>/mcp</code> 与 Bearer API 鉴权均恢复拒绝（401）；操作进行中按钮防重入。</li>
+<li><strong>MCP 服务区块</strong>（同一弹窗内，位于访问令牌区块下方）：</li>
+<li>展示端点地址 <code>&lt;当前站点 origin&gt;/mcp</code>（只读文本），并说明请求头携带
+    <code>Authorization: Bearer &lt;令牌&gt;</code>。</li>
 <li><strong>与全局提示层的层级关系</strong>：浮出菜单位于普通前景层，全局 toast 的拦截层仍在其上——
   toast 显示期间菜单不可点击（与所有前景窗体一致，不为菜单开例外）。</li>
 </ul>
@@ -1508,11 +1510,12 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <li><strong>忘记口令的运维通道</strong>：<code>reset-password</code> 子命令连接配置指向的数据库，交互式输入新口令
   （符合口令策略）后覆盖口令哈希，<strong>不校验旧口令</strong>；执行前应停止服务以避免写冲突，
   完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。</li>
-<li><strong>MCP 访问令牌</strong>：独立于管理员口令与平台令牌的 Bearer 令牌（格式 <code>mgt_</code> + 64 位十六进制），
-  生效来源优先级 <code>MIRGIT_MCP_TOKEN</code>（环境变量）&gt; <code>config.toml</code> 的 <code>mcp_token</code> &gt; 数据库
-  <code>settings.mcp_token</code>；三者皆无时 <code>/mcp</code> 恒返回 401（默认关闭）。明文仅由
-  <code>POST /api/mcp/token</code> 响应返回一次，<code>GET /api/mcp</code>、日志、错误文案与事件载荷一律只出现
-  脱敏值（<code>****</code> + 末 4 位）；比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。
+<li><strong>访问令牌</strong>：独立于管理员口令与平台令牌的 Bearer 令牌（格式 <code>mgt_</code> + 64 位十六进制），
+  只保存在数据库 <code>settings.mcp_token</code>（由设置页生成，不提供环境变量/配置文件配置）；
+  未配置时 <code>/mcp</code> 恒返回 401（默认关闭）。同一令牌也可经 <code>Authorization: Bearer</code> 访问
+  受保护的 REST API（与 <code>/mcp</code> 共用）。明文仅由 <code>POST /api/mcp/token</code> 响应返回一次，
+  <code>GET /api/mcp</code>、日志、错误文案与事件载荷一律只出现脱敏值（<code>****</code> + 末 4 位）；
+  比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。
   <code>/mcp</code> 在认证前校验 <code>Origin</code>（有 <code>Origin</code> 且其 <code>host[:port]</code> 与请求 <code>Host</code> 不一致，或
   <code>Origin: null</code> / 非 http(s) / 带路径 → 403；无 <code>Origin</code> 的非浏览器客户端放行），防 DNS rebinding。
   公网部署应经 TLS 反向代理，避免令牌明文传输。</li>
@@ -1568,7 +1571,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 </tr>
 <tr>
 <td><code>tools/list</code></td>
-<td>返回 11 个工具定义（<code>name</code>、<code>description</code>、<code>inputSchema</code>、<code>annotations</code>）</td>
+<td>返回 12 个工具定义（<code>name</code>、<code>description</code>、<code>inputSchema</code>、<code>annotations</code>）</td>
 </tr>
 <tr>
 <td><code>tools/call</code></td>
@@ -1597,14 +1600,16 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <li><strong>平台显式化</strong>：工具参数 <code>platform_id</code> 缺省时取当前选中平台；显式传入时<strong>不改变</strong>
   Web 端的 <code>selected_platform_id</code>，并跳过「选中平台已切换则丢弃」检查。</li>
 <li>所有工具共享 Web 端业务执行路径：<code>rate_limited!</code> 限流退避、互斥标志（<code>mirror_applying</code> /
-  <code>repo_deleting</code>）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致；并发冲突返回清晰中文错误
-  （如「已有镜像操作执行中，请稍候」「仓库删除进行中」）。</li>
+  <code>repo_deleting</code> / <code>repo_transferring</code>）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致；
+  并发冲突返回清晰中文错误（如「已有镜像操作执行中，请稍候」「仓库删除进行中」
+  「仓库迁移进行中」）。</li>
 </ul>
 <h3 id="103-origin">10.3 认证与 Origin 校验<a class="headerlink" href="#103-origin" title="Permanent link">&para;</a></h3>
 <ul>
-<li>生效令牌来源优先级：<strong>环境变量 <code>MIRGIT_MCP_TOKEN</code> &gt; <code>config.toml</code> 的 <code>mcp_token</code> &gt; 数据库
-  <code>settings.mcp_token</code></strong>；三者皆无时 MCP 视为关闭，<code>/mcp</code> 恒返回 401。环境变量/配置文件存在时
-  设置页展示来源并提示只读；仍允许生成/清除数据库值，但生效来源不变。</li>
+<li>令牌只来自数据库 <code>settings.mcp_token</code>（设置页生成，不提供环境变量或配置文件配置）；
+  未配置时 MCP 视为关闭，<code>/mcp</code> 恒返回 401。</li>
+<li>同一令牌也可经 <code>Authorization: Bearer &lt;token&gt;</code> 访问受保护的 REST API（<code>require_auth</code>
+  同时接受会话 Cookie 或 Bearer 令牌）；未配置或停用后 Bearer API 鉴权被拒。</li>
 <li>请求头 <code>Authorization: Bearer &lt;token&gt;</code>（scheme 大小写不敏感）；缺失、格式错、不匹配或未配置
   统一返回 <code>401</code> + <code>WWW-Authenticate: Bearer</code> + 简短 JSON 错误体，不区分具体原因。</li>
 <li>令牌比较使用<strong>常量时间</strong>实现；令牌格式 <code>mgt_</code> + 64 位十六进制（约 244 位随机）。</li>
@@ -1612,9 +1617,9 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   不一致返回 <code>403</code>；<code>Origin: null</code>、非 <code>http(s)</code> scheme 或带路径的 <code>Origin</code> 一律 <code>403</code>；
   不校验 scheme（反代 HTTP/HTTPS 均可用）；<strong>无 <code>Origin</code> 头（非浏览器客户端）放行</strong>。
   目的为防 DNS rebinding 跨站访问。</li>
-<li>令牌管理接口（会话 Cookie 认证，非 Bearer）：<code>GET /api/mcp</code>（状态/来源/脱敏令牌）、
-  <code>POST /api/mcp/token</code>（生成并写数据库，<strong>明文仅本次响应返回一次</strong>）、
-  <code>DELETE /api/mcp/token</code>（清除数据库令牌；env/config 来源不受影响）。</li>
+<li>令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：<code>GET /api/mcp</code>（状态/来源/脱敏令牌，
+  <code>source</code> 取值 <code>settings</code> / <code>none</code>）、<code>POST /api/mcp/token</code>（生成并写数据库，<strong>明文仅本次响应
+  返回一次</strong>）、<code>DELETE /api/mcp/token</code>（清除数据库令牌，<code>/mcp</code> 与 Bearer API 鉴权均失效）。</li>
 </ul>
 <h3 id="104">10.4 工具清单<a class="headerlink" href="#104" title="Permanent link">&para;</a></h3>
 <table>
@@ -1667,7 +1672,13 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <td><code>delete_repo</code></td>
 <td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>confirm: bool</code></td>
 <td>写 / 非幂等 / <strong>破坏</strong></td>
-<td><strong>不可逆</strong>；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code>（提示需 <code>confirm=true</code>）且零请求；与刷新/删除互斥</td>
+<td><strong>不可逆</strong>；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code>（提示需 <code>confirm=true</code>）且零请求；与刷新/迁移/删除互斥</td>
+</tr>
+<tr>
+<td><code>transfer_repo</code></td>
+<td><code>platform_id?</code>、<code>owner</code>、<code>name</code>、<code>new_owner</code>、<code>confirm: bool</code></td>
+<td>写 / 非幂等 / <strong>破坏</strong></td>
+<td>迁移仓库归属（支持多段目标路径）；<code>confirm</code> 非 <code>true</code> 时返回 <code>isError</code>（提示需 <code>confirm=true</code>）且零请求；非法目标（空/含空白/与当前归属相同）校验失败零请求；与删除/迁移互斥；返回 <code>{transferred, platform_id, platform_name, owner, name, new_owner, new_full_name}</code></td>
 </tr>
 <tr>
 <td><code>list_mirrors</code></td>
@@ -1725,8 +1736,8 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <ul>
 <li>MCP 令牌脱敏、日志与错误文案不得出现明文令牌；生成响应仅返回一次明文（详见 §8）。</li>
 <li>公网部署应经 TLS 反向代理暴露 <code>/mcp</code>；同机/内网访问可直连。</li>
-<li>默认关闭（未配置令牌时拒绝一切 <code>/mcp</code> 请求）；启用后在全局设置弹窗生成令牌或经
-  <code>MIRGIT_MCP_TOKEN</code> / <code>mcp_token</code> 配置。</li>
+<li>默认关闭（未配置令牌时拒绝一切 <code>/mcp</code> 请求）；启用后在全局设置弹窗生成令牌（令牌也可
+  用于受保护的 REST API 的 Bearer 认证）。</li>
 </ul>
 
 

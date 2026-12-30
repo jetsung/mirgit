@@ -18,7 +18,7 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 
 - 载体：**数据库**（默认 SQLite `<data_dir>/mirgit.db`；可通过 `database_url` / `MIRGIT_DATABASE_URL`（兼容通用别名 `DATABASE_URL`，`MIRGIT_` 优先）使用 PostgreSQL 或 MySQL，URL 形如 `postgres://…`、`mysql://…`、`sqlite://<路径>?mode=rwc`）； 平台条目、全局设置与 管理员口令哈希落库，不读写本地 JSON 配置文件；仓库缓存见 §3。
 - 各后端维护各自的迁移脚本（`sqlite` / `postgres` / `mysql` 目录）；启动时按后端执行迁移。
-- 平台条目结构见 §4；全局设置（如 `request_timeout_secs`、`mcp_token`）以键值形式存放。 其中 `mcp_token` 为设置页生成的 MCP 访问令牌（可被配置文件 `mcp_token` / 环境变量 `MIRGIT_MCP_TOKEN` 覆盖，来源优先级见 §10.3）。
+- 平台条目结构见 §4；全局设置（如 `request_timeout_secs`、`mcp_token`）以键值形式存放。 其中 `mcp_token` 为设置页生成的访问令牌（只保存在数据库，不提供环境变量/配置文件入口； 同时用于 MCP 与 REST API 的 Bearer 认证，见 §10.3）。
 - **向后兼容**：新增字段必须容许缺失（缺省值）；未知键忽略。
 
 ## 3\. 仓库缓存
@@ -197,12 +197,12 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 - 菜单的开合状态是**唯一来源**（由 UI 框架的弹出层自身记忆持有），应用侧不再另设布尔字段。
 - **底部信息栏**：主内容区底部（仓库表下方）居中展示一行信息（参考 unidns）： `© 2026 MirGit · GitHub · AtomGit · Documents`，三个链接依次指向项目 GitHub 仓库、 AtomGit 仓库与文档站 `https://mirgit.gcli.cn`（新窗口打开，`noopener noreferrer`）； 上边框分隔线、弱化色、12px 加粗；链接默认无下划线，悬停时显示下划线并转主题色。 不再有独立的「关于」弹窗。
 - **全局设置弹窗**：使用 `Modal`，标题「全局设置」，唯一字段为**单次 HTTP 请求超时秒数** （输入框 + 范围说明）；合法范围 **1–600 秒**（前端与后端双重校验，非法值窗体内提示且保持打开）， **默认 30 秒**（旧配置文件缺省该字段时回退 30，向后兼容）。该超时是**请求总超时** （从发起连接到响应体读取完成的全程计时，`RequestBuilder::timeout` 实现—— 不能只用 `ClientBuilder::timeout`：那只是空闲超时，服务端持续慢速吐数据时永不触发）， **所有平台 API 请求共用**（列表/详情/更新/删除/镜像等）；保存后**立即生效** （之后构建的所有请求客户端都使用新值）并**落盘持久化**，下次启动保持。 保存成功提示「全局设置已保存：请求超时 N 秒」并关闭窗体。
-- **MCP 服务区块**（同一弹窗内，位于请求超时设置下方）：
-- 展示端点地址 `<当前站点 origin>/mcp`（只读文本，复制由用户自行选取或经复制按钮）；
-- 展示启用状态（已启用 / 未启用）、生效来源（`环境变量 MIRGIT_MCP_TOKEN` / `配置文件 mcp_token` / `设置页生成的令牌` / `未配置`）与脱敏令牌（`****` + 末 4 位）；
-- 来源为环境变量或配置文件时显示只读来源提示（此时生成/清除数据库令牌不改变生效来源）；
-- 操作按钮：生成令牌（来源为 `settings` 时文案为「重置令牌」）与停用令牌（来源为 `settings` 时可用）；生成后**一次性**展示明文令牌与复制按钮（`navigator.clipboard.writeText`， 失败提示「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；
-- 停用后若没有其他来源则 `/mcp` 恢复拒绝所有请求（401）；操作进行中按钮防重入。
+- **访问令牌区块**（同一弹窗内，位于请求超时设置下方，独立于 MCP 服务区块）：
+- 展示启用状态（已启用 / 未启用）、来源（`设置页生成的令牌` / `未配置`）与脱敏令牌 （`****` + 末 4 位）；
+- 操作按钮：生成令牌（来源为 `settings` 时文案为「重置令牌」）与停用令牌；生成后 **一次性**展示明文令牌与复制按钮（`navigator.clipboard.writeText`，失败提示 「复制失败，请手动复制」并选中输入框），再次打开或刷新状态后仅显示脱敏值；
+- 同一令牌可用于 `/mcp`、受保护的 REST API 与项目 SKILL（`Authorization: Bearer <token>`）； 停用后 `/mcp` 与 Bearer API 鉴权均恢复拒绝（401）；操作进行中按钮防重入。
+- **MCP 服务区块**（同一弹窗内，位于访问令牌区块下方）：
+- 展示端点地址 `<当前站点 origin>/mcp`（只读文本），并说明请求头携带 `Authorization: Bearer <令牌>`。
 - **与全局提示层的层级关系**：浮出菜单位于普通前景层，全局 toast 的拦截层仍在其上—— toast 显示期间菜单不可点击（与所有前景窗体一致，不为菜单开例外）。
 
 ### 6.9 弹出窗体通用
@@ -265,7 +265,7 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 - **打开外部链接的唯一实现**是前端 `api.openInBrowser(url)`（内部 `window.open(url, "_blank", "noopener")`）； 服务端 `/api/open-in-browser` 只校验并回传目标 URL，**零子进程**；UI 里所有 「访问 / 前往设置页」类跳转都必须经它，**不得改用富文本超链接等由界面框架自行唤起浏览器的通道** （约束的抓手是前端跳转函数，不是文案）。
 - 配置文件落盘使用私有权限（0600）；使用 SQLite 时数据库文件位于数据目录，同样应限制访问权限。
 - **忘记口令的运维通道**：`reset-password` 子命令连接配置指向的数据库，交互式输入新口令 （符合口令策略）后覆盖口令哈希，**不校验旧口令**；执行前应停止服务以避免写冲突， 完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。
-- **MCP 访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制）， 生效来源优先级 `MIRGIT_MCP_TOKEN`（环境变量）\> `config.toml` 的 `mcp_token` \> 数据库 `settings.mcp_token`；三者皆无时 `/mcp` 恒返回 401（默认关闭）。明文仅由 `POST /api/mcp/token` 响应返回一次，`GET /api/mcp`、日志、错误文案与事件载荷一律只出现 脱敏值（`****` + 末 4 位）；比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。 `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或 `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。 公网部署应经 TLS 反向代理，避免令牌明文传输。
+- **访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制）， 只保存在数据库 `settings.mcp_token`（由设置页生成，不提供环境变量/配置文件配置）； 未配置时 `/mcp` 恒返回 401（默认关闭）。同一令牌也可经 `Authorization: Bearer` 访问 受保护的 REST API（与 `/mcp` 共用）。明文仅由 `POST /api/mcp/token` 响应返回一次， `GET /api/mcp`、日志、错误文案与事件载荷一律只出现脱敏值（`****` + 末 4 位）； 比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。 `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或 `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。 公网部署应经 TLS 反向代理，避免令牌明文传输。
 
 ## 9\. 错误处理
 
@@ -293,7 +293,7 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 | `initialize` | 协议版本协商：支持 `2025-11-25` \> `2025-06-18` \> `2025-03-26`；请求版本在支持列表内原样回显，否则回服务端最高版本；返回 `capabilities: {tools: {}, resources: {}}`、`serverInfo: {name: "mirgit", version: <CARGO_PKG_VERSION>}` 与 `instructions` 用法简述 |
 | `notifications/initialized` | 通知（无 `id`），返回 202 |
 | `ping` | 返回 `result: {}` |
-| `tools/list` | 返回 11 个工具定义（`name`、`description`、`inputSchema`、`annotations`） |
+| `tools/list` | 返回 12 个工具定义（`name`、`description`、`inputSchema`、`annotations`） |
 | `tools/call` | 调用工具：`{name, arguments?}`；未知工具名 → `-32602` |
 | `resources/list` | 返回 2 个静态资源 |
 | `resources/templates/list` | 返回 3 个资源模板 |
@@ -302,15 +302,16 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 - 未知方法 → `-32601`；非法请求（非对象、`jsonrpc != "2.0"`、`method` 缺失、`params` 类型错、 `id` 类型非法）→ `-32600`；参数校验失败 → `-32602`。
 - **工具结果格式**：成功为 `{content: [{type: "text", text: <格式化 JSON>}], structuredContent?: <对象或数组>}` （对象/数组结果同时给 `structuredContent`，兼容新旧客户端）；工具业务/参数错误为 `{content: [{type: "text", text: "错误：<中文原因>"}], isError: true}`（不当作 JSON-RPC 错误）。
 - **平台显式化**：工具参数 `platform_id` 缺省时取当前选中平台；显式传入时**不改变** Web 端的 `selected_platform_id`，并跳过「选中平台已切换则丢弃」检查。
-- 所有工具共享 Web 端业务执行路径：`rate_limited!` 限流退避、互斥标志（`mirror_applying` / `repo_deleting`）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致；并发冲突返回清晰中文错误 （如「已有镜像操作执行中，请稍候」「仓库删除进行中」）。
+- 所有工具共享 Web 端业务执行路径：`rate_limited!` 限流退避、互斥标志（`mirror_applying` / `repo_deleting` / `repo_transferring`）、缓存写库与 Redis 同步、SSE 事件与脱敏规则一致； 并发冲突返回清晰中文错误（如「已有镜像操作执行中，请稍候」「仓库删除进行中」 「仓库迁移进行中」）。
 
 ### 10.3 认证与 Origin 校验
 
-- 生效令牌来源优先级：**环境变量 `MIRGIT_MCP_TOKEN` \> `config.toml` 的 `mcp_token` \> 数据库 `settings.mcp_token`**；三者皆无时 MCP 视为关闭，`/mcp` 恒返回 401。环境变量/配置文件存在时 设置页展示来源并提示只读；仍允许生成/清除数据库值，但生效来源不变。
+- 令牌只来自数据库 `settings.mcp_token`（设置页生成，不提供环境变量或配置文件配置）； 未配置时 MCP 视为关闭，`/mcp` 恒返回 401。
+- 同一令牌也可经 `Authorization: Bearer <token>` 访问受保护的 REST API（`require_auth` 同时接受会话 Cookie 或 Bearer 令牌）；未配置或停用后 Bearer API 鉴权被拒。
 - 请求头 `Authorization: Bearer <token>`（scheme 大小写不敏感）；缺失、格式错、不匹配或未配置 统一返回 `401` + `WWW-Authenticate: Bearer` + 简短 JSON 错误体，不区分具体原因。
 - 令牌比较使用**常量时间**实现；令牌格式 `mgt_` + 64 位十六进制（约 244 位随机）。
 - **Origin 校验在认证之前**：请求携带 `Origin` 时解析其 `host[:port]` 与请求 `Host` 头比较， 不一致返回 `403`；`Origin: null`、非 `http(s)` scheme 或带路径的 `Origin` 一律 `403`； 不校验 scheme（反代 HTTP/HTTPS 均可用）；**无 `Origin` 头（非浏览器客户端）放行**。 目的为防 DNS rebinding 跨站访问。
-- 令牌管理接口（会话 Cookie 认证，非 Bearer）：`GET /api/mcp`（状态/来源/脱敏令牌）、 `POST /api/mcp/token`（生成并写数据库，**明文仅本次响应返回一次**）、 `DELETE /api/mcp/token`（清除数据库令牌；env/config 来源不受影响）。
+- 令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：`GET /api/mcp`（状态/来源/脱敏令牌， `source` 取值 `settings` / `none`）、`POST /api/mcp/token`（生成并写数据库，**明文仅本次响应 返回一次**）、`DELETE /api/mcp/token`（清除数据库令牌，`/mcp` 与 Bearer API 鉴权均失效）。
 
 ### 10.4 工具清单
 
@@ -322,7 +323,8 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 | `get_settings` | 无 | 只读 / 幂等 / 非破坏 | 返回 `{request_timeout_secs}` |
 | `update_repo` | `platform_id?`、`owner`、`name`、`description?`、`website?`、`private: bool` | 写 / 幂等 / 非破坏 | 更新元数据并返回最新详情；`description`/`website` 缺失、`null` 或空白串均视为清空 |
 | `create_repo` | `platform_id`、`path`、`private?: bool=false`、`description?: string=""` | 写 / 非幂等 / 非破坏 | 在目标平台建仓（含 Codeup 路径规范化），不自动设置镜像；返回 `{platform_id, platform_name, path, owner, repo_name}` |
-| `delete_repo` | `platform_id?`、`owner`、`name`、`confirm: bool` | 写 / 非幂等 / **破坏** | **不可逆**；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零请求；与刷新/删除互斥 |
+| `delete_repo` | `platform_id?`、`owner`、`name`、`confirm: bool` | 写 / 非幂等 / **破坏** | **不可逆**；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零请求；与刷新/迁移/删除互斥 |
+| `transfer_repo` | `platform_id?`、`owner`、`name`、`new_owner`、`confirm: bool` | 写 / 非幂等 / **破坏** | 迁移仓库归属（支持多段目标路径）；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零请求；非法目标（空/含空白/与当前归属相同）校验失败零请求；与删除/迁移互斥；返回 `{transferred, platform_id, platform_name, owner, name, new_owner, new_full_name}` |
 | `list_mirrors` | `platform_id?`、`owner`、`repo_path` | 只读 / 幂等 / 非破坏 | 源平台不支持推送镜像时返回 `isError`；返回 `{platform_id, platform_name, owner, repo_path, mirrors}`，镜像 URL 脱敏 |
 | `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 写 / 非幂等 / 非破坏 | 复用全部前置校验（目标平台存在、用户名、AtomGit 网页令牌、单仓 5 条上限、互斥）；返回 `{message, mirrors}`（脱敏） |
 | `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 写 / 非幂等 / **破坏** | 返回 `{message, mirrors}`（脱敏） |
@@ -351,4 +353,4 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 
 - MCP 令牌脱敏、日志与错误文案不得出现明文令牌；生成响应仅返回一次明文（详见 §8）。
 - 公网部署应经 TLS 反向代理暴露 `/mcp`；同机/内网访问可直连。
-- 默认关闭（未配置令牌时拒绝一切 `/mcp` 请求）；启用后在全局设置弹窗生成令牌或经 `MIRGIT_MCP_TOKEN` / `mcp_token` 配置。
+- 默认关闭（未配置令牌时拒绝一切 `/mcp` 请求）；启用后在全局设置弹窗生成令牌（令牌也可 用于受保护的 REST API 的 Bearer 认证）。
