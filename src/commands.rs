@@ -24,6 +24,8 @@ pub struct AppStateHolder {
     pub selected_platform_id: Option<String>,
     /// 远端删除进行中（与刷新互斥；任务成功/失败两个出口都复位）。
     pub repo_deleting: bool,
+    /// 远端迁移进行中（与删除互斥；任务所有出口复位）。
+    pub repo_transferring: bool,
     /// 镜像增删执行中（防止并发第二条请求）。
     pub mirror_applying: bool,
 }

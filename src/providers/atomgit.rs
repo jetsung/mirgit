@@ -530,7 +530,41 @@ impl GitProvider for AtomGitProvider {
         Ok(())
     }
 
-    /// 查询仓库的推送镜像列表。
+    /// 迁移仓库：`POST /repos/{owner}/{repo}/transfer`，载荷 `{"new_owner": ...}`。
+    ///
+    /// `name` 参数沿用本平台寻址约定：必须是 API 寻址段 `path`（显示名会 404）。
+    /// 文档另有 query `access_token` 形态，与既有 `/repos` 系列一致先沿用 Bearer 头。
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()> {
+        let target = super::validate_transfer_target(owner, new_owner)?;
+        let resp = self
+            .client
+            .post(format!(
+                "{}/repos/{}/transfer",
+                self.api_root,
+                super::encode_repo_path(owner, name)
+            ))
+            .header(AUTH_HEADER, format!("Bearer {}", self.token))
+            .json(&json!({ "new_owner": target }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err = super::status_err_with_body(
+                &format!("迁移 AtomGit 仓库 {owner}/{name}"),
+                resp,
+                &[self.token.as_str()],
+            )
+            .await;
+            return Err(super::scope_hint(
+                err,
+                status,
+                "AtomGit 迁移仓库需当前用户对仓库有管理权限，且目标用户/组织需存在并有接收权限",
+            ));
+        }
+        tracing::info!(owner, name, new_owner = %target, "已迁移 AtomGit 仓库");
+        Ok(())
+    }
+
     async fn list_push_mirrors(
         &self,
         owner: &str,
@@ -970,6 +1004,78 @@ mod tests {
         assert!(text.contains("permission denied"), "{text}");
         assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
         del.assert_async().await;
+    }
+
+    // 迁移仓库：POST /repos/{owner}/{repo}/transfer，载荷 {"new_owner": ...}；寻址段用 path。
+    #[tokio::test]
+    async fn transfer_repo_sends_new_owner_payload() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v5/repos/jetsung/unidns/transfer")
+            .match_header(AUTH_HEADER, "Bearer abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "new_owner": "acme",
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
+        provider
+            .transfer_repo("jetsung", "unidns", "acme")
+            .await
+            .expect("2xx 应判为迁移成功");
+        mock.assert_async().await;
+    }
+
+    // 非法目标在 provider 内零请求拒绝（与任务入口双重校验一致）。
+    #[tokio::test]
+    async fn transfer_repo_rejects_invalid_target_without_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v5/repos/jetsung/demo/transfer")
+            .expect(0)
+            .create_async()
+            .await;
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
+        for target in ["", "   ", "jetsung", "JETSUNG", "/acme", "a b"] {
+            assert!(
+                provider
+                    .transfer_repo("jetsung", "demo", target)
+                    .await
+                    .is_err(),
+                "目标 {target:?} 应被拒绝"
+            );
+        }
+        mock.assert_async().await;
+    }
+
+    // 迁移失败：透传平台原文 + 追加权限提示，且不含裸令牌。
+    #[tokio::test]
+    async fn transfer_repo_reports_platform_reason_and_masks_token() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v5/repos/jetsung/demo/transfer")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"permission denied"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = AtomGitProvider::new(&server.url(), "abcdefgh1234", "jetsung", "");
+        let text = provider
+            .transfer_repo("jetsung", "demo", "acme")
+            .await
+            .expect_err("403 应上抛")
+            .to_string();
+        assert!(text.contains("迁移 AtomGit 仓库 jetsung/demo"), "{text}");
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(text.contains("permission denied"), "{text}");
+        assert!(text.contains("管理权限"), "应追加权限提示：{text}");
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        mock.assert_async().await;
     }
 
     #[test]

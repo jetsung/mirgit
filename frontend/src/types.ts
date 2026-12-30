@@ -148,6 +148,15 @@ export interface RepoDeletedEvent {
   name: string;
 }
 
+export interface RepoTransferredEvent {
+  platform_id: string;
+  /** 迁移前的归属与仓库名（用于定位行）。 */
+  owner: string;
+  name: string;
+  new_owner: string;
+  new_full_name: string;
+}
+
 export type MirrorRefreshSource = "list" | "action";
 
 export interface MirrorsLoadedEvent {
@@ -196,6 +205,7 @@ export const EVENTS = {
   repoDetailsLoaded: "repo-details-loaded",
   repoUpdated: "repo-updated",
   repoDeleted: "repo-deleted",
+  repoTransferred: "repo-transferred",
   mirrorsLoaded: "mirrors-loaded",
   targetRepoChecked: "target-repo-checked",
   operationResult: "operation-result",

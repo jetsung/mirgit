@@ -44,7 +44,7 @@ default:
 
 # ---- 检查（提交前建议全跑一遍）----
 
-# 后端 + 前端全量检查（fmt/clippy/test + astro check/vitest）
+# 后端 + 前端全量检查（fmt/clippy/test + 类型检查/vitest）
 [group('check')]
 @check:
     cargo fmt --all -- --check

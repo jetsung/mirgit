@@ -482,6 +482,83 @@ impl GitProvider for CodeupProvider {
         tracing::info!(owner, name, repo_id = %repo_id, "已删除 Codeup 仓库");
         Ok(())
     }
+
+    /// 迁移仓库：`PUT /oapi/v1/codeup/organizations/{orgId}/repositories/{repositoryId}/transfer`。
+    ///
+    /// 依据云效 OpenAPI「TransferRepository - 转移代码库」：用内部数字 id 寻址（与删除同源），
+    /// 载荷 `{"targetGroupId": <代码组/组织内部 id>}`。目标按完整归属路径解析（支持多段），
+    /// 未命中时报错且**零请求**。2xx 还要求 `result == true`（权限不足时平台回 200 + false）。
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()> {
+        let target = super::validate_transfer_target(owner, new_owner)?;
+        // 源组织 + 源仓库内部数字 id：未命中即报错，零 POST。
+        let source_org = self.find_org(owner).await?;
+        let repo = self
+            .org_repos(&source_org.id)
+            .await?
+            .into_iter()
+            .find(|r| {
+                (r.path == name || r.name == name)
+                    && r.owner_path().map(|o| o == owner).unwrap_or(true)
+            })
+            .ok_or_else(|| anyhow::anyhow!("Codeup 未找到仓库 {owner}/{name}，未发起迁移"))?;
+        let repo_id = repo
+            .id
+            .ok_or_else(|| anyhow::anyhow!("Codeup 仓库 {owner}/{name} 缺少内部 id，无法迁移"))?;
+        // 目标代码组：多段目标经目标组织命名空间查群组数字 id；单段目标取目标组织 id。
+        let target_org = self.find_org(&target).await?;
+        let group_id: serde_json::Value = if target.contains('/') {
+            let gid = self
+                .namespace_id_for(&target_org.id, &target)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("Codeup 未找到代码组 {target}，未发起迁移"))?;
+            serde_json::json!(gid)
+        } else {
+            serde_json::json!(target_org.id)
+        };
+        let resp = self
+            .request(
+                Method::POST,
+                &format!(
+                    "/oapi/v1/codeup/organizations/{}/repositories/transfer",
+                    source_org.id
+                ),
+            )
+            .json(&json!({ "groupId": group_id, "repositoryId": repo_id }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err = super::status_err_with_body(
+                &format!("迁移 Codeup 仓库 {owner}/{name}"),
+                resp,
+                &[self.token.as_str()],
+            )
+            .await;
+            return Err(super::scope_hint(
+                err,
+                status,
+                "Codeup 迁移仓库需当前账号对源仓库与目标代码组均有管理权限",
+            ));
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let value: serde_json::Value =
+            serde_json::from_str(body.trim()).unwrap_or(serde_json::Value::Null);
+        // 权限不足时云效会回 200 + `{"result":false}`/`{"success":false}`；
+        // `result` 也可能是对象，只在明确为布尔 false 时判失败。
+        let failed = ["success", "result"]
+            .iter()
+            .any(|key| value.get(*key).and_then(serde_json::Value::as_bool) == Some(false));
+        if failed {
+            let reason = ["errorMessage", "message", "errorCode"]
+                .iter()
+                .find_map(|key| value.get(*key).and_then(serde_json::Value::as_str))
+                .map(|m| super::redact_secrets(m.to_string(), &[self.token.as_str()]))
+                .unwrap_or_else(|| "平台返回失败结果".to_string());
+            anyhow::bail!("迁移 Codeup 仓库 {owner}/{name} 未生效：{reason}");
+        }
+        tracing::info!(owner, name, new_owner = %target, repo_id = %repo_id, "已迁移 Codeup 仓库");
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -889,6 +966,249 @@ mod tests {
         assert!(text.contains("未生效"), "{text}");
         assert!(text.contains("operator has no permission"), "{text}");
         del.assert_async().await;
+    }
+
+    // 迁移：解析源组织/仓库与目标代码组 id，POST transfer；载荷带 groupId 与 repositoryId。
+    #[tokio::test]
+    async fn transfer_repo_resolves_group_and_sends_target_id() {
+        let mut server = mockito::Server::new_async().await;
+        mock_org_and_repos(&mut server, ONE_WORLD_REPO).await;
+        server
+            .mock(
+                "GET",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/namespaces",
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"[{"id": 88, "kind": "group", "path": "hello2", "pathWithNamespace": "JetsungOrg/hello2", "fullPath": "JetsungOrg/hello2", "webUrl": "https://codeup.aliyun.com/JetsungOrg/hello2"}]"#)
+            .create_async()
+            .await;
+        let transfer = server
+            .mock(
+                "POST",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/repositories/transfer",
+            )
+            .match_header(AUTH_HEADER, "abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "groupId": 88,
+                "repositoryId": 123,
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"result":true}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
+        provider
+            .transfer_repo("JetsungOrg/hello", "world", "JetsungOrg/hello2")
+            .await
+            .expect("迁移应成功");
+        transfer.assert_async().await;
+    }
+
+    // 单段目标：groupId 取目标组织 id，不查命名空间列表。
+    #[tokio::test]
+    async fn transfer_repo_single_segment_target_uses_org_id() {
+        let mut server = mockito::Server::new_async().await;
+        mock_org_and_repos(&mut server, ONE_WORLD_REPO).await;
+        let namespaces = server
+            .mock("GET", mockito::Matcher::Regex(r".*namespaces.*".into()))
+            .expect(0)
+            .create_async()
+            .await;
+        let transfer = server
+            .mock(
+                "POST",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/repositories/transfer",
+            )
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "groupId": "6815d57c0bd1e62a78d8f275",
+                "repositoryId": 123,
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"success":true}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
+        provider
+            .transfer_repo("JetsungOrg/hello", "world", "JetsungOrg")
+            .await
+            .expect("单段目标应可迁移");
+        namespaces.assert_async().await;
+        transfer.assert_async().await;
+    }
+
+    // 目标代码组未命中：直接报错，一个请求都不发。
+    #[tokio::test]
+    async fn transfer_repo_missing_group_sends_no_request() {
+        let mut server = mockito::Server::new_async().await;
+        mock_org_and_repos(&mut server, ONE_WORLD_REPO).await;
+        server
+            .mock(
+                "GET",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/namespaces",
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"[{"id": 88, "kind": "group", "path": "hello2", "pathWithNamespace": "JetsungOrg/hello2", "fullPath": "JetsungOrg/hello2"}]"#)
+            .create_async()
+            .await;
+        let any_transfer = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
+        let err = provider
+            .transfer_repo("JetsungOrg/hello", "world", "JetsungOrg/absent")
+            .await
+            .expect_err("目标未命中应报错");
+        assert!(err.to_string().contains("JetsungOrg/absent"), "{err}");
+        any_transfer.assert_async().await;
+    }
+
+    // 200 + `result:false` 不是成功：权限不足时平台回 200，必须透出原因。
+    #[tokio::test]
+    async fn transfer_repo_rejects_200_with_false_result() {
+        let mut server = mockito::Server::new_async().await;
+        mock_org_and_repos(&mut server, ONE_WORLD_REPO).await;
+        server
+            .mock(
+                "GET",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/namespaces",
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"[{"id": 88, "kind": "group", "path": "hello2", "pathWithNamespace": "JetsungOrg/hello2", "fullPath": "JetsungOrg/hello2"}]"#)
+            .create_async()
+            .await;
+        let transfer = server
+            .mock(
+                "POST",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/repositories/transfer",
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"result":false,"errorMessage":"operator has no permission"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
+        let err = provider
+            .transfer_repo("JetsungOrg/hello", "world", "JetsungOrg/hello2")
+            .await
+            .expect_err("result=false 应上抛");
+        let text = err.to_string();
+        assert!(text.contains("未生效"), "{text}");
+        assert!(text.contains("operator has no permission"), "{text}");
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        transfer.assert_async().await;
+    }
+
+    // 200 + `success:false` 同样上抛（`result` 缺失或为对象时不误判）。
+    #[tokio::test]
+    async fn transfer_repo_rejects_200_with_false_success() {
+        let mut server = mockito::Server::new_async().await;
+        mock_org_and_repos(&mut server, ONE_WORLD_REPO).await;
+        server
+            .mock(
+                "GET",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/namespaces",
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"[{"id": 88, "kind": "group", "path": "hello2", "pathWithNamespace": "JetsungOrg/hello2", "fullPath": "JetsungOrg/hello2"}]"#)
+            .create_async()
+            .await;
+        let transfer = server
+            .mock(
+                "POST",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/repositories/transfer",
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"success":false,"message":"target group forbidden"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
+        let err = provider
+            .transfer_repo("JetsungOrg/hello", "world", "JetsungOrg/hello2")
+            .await
+            .expect_err("success=false 应上抛");
+        let text = err.to_string();
+        assert!(text.contains("未生效"), "{text}");
+        assert!(text.contains("target group forbidden"), "{text}");
+        transfer.assert_async().await;
+    }
+
+    // 4xx：平台原文透传 + 权限提示，且不含裸令牌。
+    #[tokio::test]
+    async fn transfer_repo_4xx_keeps_platform_reason_and_adds_hint() {
+        let mut server = mockito::Server::new_async().await;
+        mock_org_and_repos(&mut server, ONE_WORLD_REPO).await;
+        server
+            .mock(
+                "GET",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/namespaces",
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"[{"id": 88, "kind": "group", "path": "hello2", "pathWithNamespace": "JetsungOrg/hello2", "fullPath": "JetsungOrg/hello2"}]"#)
+            .create_async()
+            .await;
+        let transfer = server
+            .mock(
+                "POST",
+                "/oapi/v1/codeup/organizations/6815d57c0bd1e62a78d8f275/repositories/transfer",
+            )
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"no permission for repo"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let provider = CodeupProvider::with_page_limit(&server.url(), "abcdefgh1234", 50);
+        let err = provider
+            .transfer_repo("JetsungOrg/hello", "world", "JetsungOrg/hello2")
+            .await
+            .expect_err("403 应上抛");
+        let text = err.to_string();
+        assert!(text.contains("no permission for repo"), "{text}");
+        assert!(text.contains("Codeup 迁移仓库需"), "{text}");
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        transfer.assert_async().await;
+    }
+
+    // 非法目标在 provider 内零请求拒绝（与任务入口双重校验一致）。
+    #[tokio::test]
+    async fn transfer_repo_rejects_invalid_target_without_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let any = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let provider = CodeupProvider::new(&server.url(), "abcdefgh1234");
+        for target in ["", "   ", "JetsungOrg/hello", " /acme", "a b"] {
+            assert!(
+                provider
+                    .transfer_repo("JetsungOrg/hello", "world", target)
+                    .await
+                    .is_err(),
+                "目标 {target:?} 应被拒绝"
+            );
+        }
+        any.assert_async().await;
     }
 
     #[test]

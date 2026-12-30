@@ -235,6 +235,7 @@ fn run_server() -> anyhow::Result<()> {
                 repos_cache,
                 selected_platform_id: None,
                 repo_deleting: false,
+                repo_transferring: false,
                 mirror_applying: false,
             })),
             db: pool,

@@ -14,8 +14,9 @@ use std::sync::Mutex;
 use crate::commands::AppStateHolder;
 use crate::events::{
     EV_MIRRORS_LOADED, EV_OPERATION_RESULT, EV_PROGRESS, EV_REPO_DELETED, EV_REPO_DETAILS_LOADED,
-    EV_REPO_UPDATED, EV_REPOS_LOADED, EV_TARGET_REPO_CHECKED, MirrorRefreshSource,
-    MirrorsLoadedEvent, OperationResultEvent, ProgressEvent, sanitize_mirrors, sanitize_repos,
+    EV_REPO_TRANSFERRED, EV_REPO_UPDATED, EV_REPOS_LOADED, EV_TARGET_REPO_CHECKED,
+    MirrorRefreshSource, MirrorsLoadedEvent, OperationResultEvent, ProgressEvent,
+    RepoTransferredEvent, sanitize_mirrors, sanitize_repos,
 };
 use crate::logic;
 use crate::models::{PlatformEntry, PushMirrorInfo, RepoDetails, RepoMetadataUpdate, RepoSummary};
@@ -118,13 +119,29 @@ pub fn compose_mirror_url(target: &PlatformEntry, path: &str) -> String {
     )
 }
 
-/// 尝试置位仓库删除互斥标志；已在进行中时返回错误（REST handler 与 MCP 工具共用）。
+/// 尝试置位仓库删除互斥标志；删除或迁移进行中时返回错误（REST handler 与 MCP 工具共用）。
 pub fn try_begin_delete(state: &SharedState) -> Result<(), String> {
     let mut holder = lock(&state.holder);
     if holder.repo_deleting {
         return Err("仓库删除进行中".to_string());
     }
+    if holder.repo_transferring {
+        return Err("仓库迁移进行中，无法删除".to_string());
+    }
     holder.repo_deleting = true;
+    Ok(())
+}
+
+/// 尝试置位仓库迁移互斥标志；删除或迁移进行中时返回错误（REST handler 共用）。
+pub fn try_begin_transfer(state: &SharedState) -> Result<(), String> {
+    let mut holder = lock(&state.holder);
+    if holder.repo_deleting {
+        return Err("仓库删除进行中，无法迁移".to_string());
+    }
+    if holder.repo_transferring {
+        return Err("仓库迁移进行中".to_string());
+    }
+    holder.repo_transferring = true;
     Ok(())
 }
 
@@ -442,6 +459,111 @@ pub async fn execute_delete_repo(
 pub fn spawn_delete_repo(state: SharedState, owner: String, name: String) {
     tokio::spawn(async move {
         let _ = execute_delete_repo(&state, None, &owner, &name).await;
+    });
+}
+
+/// 迁移远端仓库：调用方须先经 [`try_begin_transfer`] 置位互斥标志（所有出口在此复位）。
+/// 成功后按旧 `owner`/`name` 就地更新缓存行（`owner`/`full_name`、`web_url = None`）并落库，
+/// 再发 `repo-transferred` 事件与成功结果；写库失败回滚内存并如实报错（远端已生效）。
+pub async fn execute_transfer_repo(
+    state: &SharedState,
+    platform_id: Option<&str>,
+    owner: &str,
+    name: &str,
+    new_owner: &str,
+) -> Result<(), String> {
+    let entry = match source_context_for(state, platform_id) {
+        Ok(entry) => entry,
+        Err(msg) => {
+            lock(&state.holder).repo_transferring = false;
+            emit_result(state, false, msg.clone());
+            return Err(msg);
+        }
+    };
+    let target = match providers::validate_transfer_target(owner, new_owner) {
+        Ok(target) => target,
+        Err(e) => {
+            lock(&state.holder).repo_transferring = false;
+            let msg = format!("迁移仓库 {owner}/{name} 失败：{e}");
+            emit_result(state, false, msg.clone());
+            return Err(msg);
+        }
+    };
+    let result = match providers::for_entry(&entry) {
+        Ok(provider) => rate_limited!(state, || provider.transfer_repo(owner, name, &target)).await,
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(()) => {
+            let platform_id = entry.id.clone();
+            let new_full_name = format!("{target}/{name}");
+            // 内存里先改，并留下回滚用的旧值：远端已迁移，本地缓存必须与库一致。
+            let (prev_repos, new_repos) = {
+                let mut holder = lock(&state.holder);
+                let prev_repos = holder.repos_cache.get(&platform_id).cloned();
+                let mut new_repos = prev_repos.clone();
+                if let Some(repos) = new_repos.as_mut() {
+                    for row in repos.iter_mut() {
+                        if row.owner == owner && row.name == name {
+                            row.owner = target.clone();
+                            row.full_name = new_full_name.clone();
+                            row.web_url = None;
+                        }
+                    }
+                }
+                if let Some(repos) = &new_repos {
+                    holder
+                        .repos_cache
+                        .insert(platform_id.clone(), repos.clone());
+                }
+                (prev_repos, new_repos)
+            };
+            if let Some(repos) = &new_repos
+                && let Err(e) = state.cache.save(&platform_id, repos).await
+            {
+                // 回滚内存改动并如实报出失败（远端确实已迁移）。
+                {
+                    let mut holder = lock(&state.holder);
+                    if let Some(repos) = prev_repos {
+                        holder.repos_cache.insert(platform_id, repos);
+                    }
+                    holder.repo_transferring = false;
+                }
+                let msg = format!("仓库 {owner}/{name} 已迁移，但本地列表写入失败：{e:#}");
+                emit_result(state, false, msg.clone());
+                return Err(msg);
+            }
+            lock(&state.holder).repo_transferring = false;
+            state.hub.emit(
+                EV_REPO_TRANSFERRED,
+                &RepoTransferredEvent {
+                    platform_id,
+                    owner: owner.to_string(),
+                    name: name.to_string(),
+                    new_owner: target.clone(),
+                    new_full_name,
+                },
+            );
+            emit_result(
+                state,
+                true,
+                format!("已迁移仓库 {owner}/{name} 至 {target}"),
+            );
+            Ok(())
+        }
+        Err(e) => {
+            lock(&state.holder).repo_transferring = false;
+            let msg = format!("迁移仓库 {owner}/{name} 失败：{e}");
+            emit_result(state, false, msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+/// 迁移远端仓库（Web 端异步任务包装；互斥标志已由 handler 经 [`try_begin_transfer`] 置位）。
+pub fn spawn_transfer_repo(state: SharedState, owner: String, name: String, new_owner: String) {
+    tokio::spawn(async move {
+        let _ = execute_transfer_repo(&state, None, &owner, &name, &new_owner).await;
     });
 }
 
@@ -1001,6 +1123,7 @@ mod tests {
                 repos_cache,
                 selected_platform_id: selected.map(str::to_string),
                 repo_deleting: false,
+                repo_transferring: false,
                 mirror_applying: false,
             })),
             db,
@@ -1305,6 +1428,213 @@ mod tests {
         let events = drain_events(&mut rx);
         assert!(has_event(&events, EV_REPO_DELETED), "应推送 repo-deleted");
         assert!(has_event(&events, EV_OPERATION_RESULT), "应推送操作结果");
+    }
+
+    #[tokio::test]
+    async fn try_begin_transfer_respects_delete_and_transfer_mutex() {
+        let state = test_state(Vec::new(), None, Vec::new()).await;
+
+        // 迁移置位后：重复迁移与删除均被拒。
+        try_begin_transfer(&state).expect("置位迁移标志");
+        assert!(lock(&state.holder).repo_transferring);
+        assert_eq!(try_begin_transfer(&state).unwrap_err(), "仓库迁移进行中");
+        assert!(
+            try_begin_delete(&state).unwrap_err().contains("迁移进行中"),
+            "迁移期间应拒绝删除"
+        );
+        assert!(!lock(&state.holder).repo_deleting, "被拒时不得置位删除标志");
+
+        // 复位后放行删除；删除进行中拒绝迁移。
+        lock(&state.holder).repo_transferring = false;
+        try_begin_delete(&state).expect("复位后应可置位删除标志");
+        assert!(lock(&state.holder).repo_deleting);
+        assert!(
+            try_begin_transfer(&state)
+                .unwrap_err()
+                .contains("删除进行中"),
+            "删除期间应拒绝迁移"
+        );
+        assert!(
+            !lock(&state.holder).repo_transferring,
+            "被拒时不得置位迁移标志"
+        );
+
+        // 删除复位后放行迁移。
+        lock(&state.holder).repo_deleting = false;
+        try_begin_transfer(&state).expect("删除复位后应可迁移");
+        assert!(lock(&state.holder).repo_transferring);
+    }
+
+    #[tokio::test]
+    async fn execute_transfer_repo_success_updates_cache_and_emits_events() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v1/repos/alice/demo/transfer")
+            .match_header("authorization", "token abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "new_owner": "acme",
+            })))
+            .with_status(202)
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let mut row = repo_summary("alice", "demo", Vec::new());
+        row.path = "demo".into();
+        row.web_url = Some("https://git.example.com/alice/demo".into());
+        let state = test_state(vec![p1], Some("p1"), vec![("p1".into(), vec![row])]).await;
+        try_begin_transfer(&state).expect("置位迁移标志");
+        let mut rx = state.hub.subscribe();
+
+        execute_transfer_repo(&state, Some("p1"), "alice", "demo", " acme ")
+            .await
+            .expect("迁移应成功");
+        assert!(
+            !lock(&state.holder).repo_transferring,
+            "成功后应复位迁移标志"
+        );
+        {
+            let holder = lock(&state.holder);
+            let row = &holder.repos_cache["p1"][0];
+            assert_eq!(row.owner, "acme");
+            assert_eq!(row.full_name, "acme/demo");
+            assert_eq!(row.path, "demo", "仓库名/path 不变");
+            assert!(row.web_url.is_none(), "旧网页地址应清空");
+            assert_eq!(row.description.as_deref(), Some("旧描述"));
+        }
+        let stored = state.cache.load_all().await.expect("读取缓存");
+        assert_eq!(stored["p1"][0].owner, "acme");
+        assert_eq!(stored["p1"][0].full_name, "acme/demo");
+        let events = drain_events(&mut rx);
+        assert!(
+            has_event(&events, EV_REPO_TRANSFERRED),
+            "应推送 repo-transferred"
+        );
+        let transferred = events
+            .iter()
+            .find(|e| e.starts_with(&format!("{EV_REPO_TRANSFERRED}|")))
+            .expect("应推送 repo-transferred 事件");
+        assert!(
+            transferred.contains("\"new_owner\":\"acme\""),
+            "{transferred}"
+        );
+        assert!(
+            transferred.contains("\"new_full_name\":\"acme/demo\""),
+            "{transferred}"
+        );
+        assert!(has_event(&events, EV_OPERATION_RESULT), "应推送操作结果");
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn execute_transfer_repo_failure_resets_flag() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/api/v1/repos/alice/demo/transfer")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"not allowed"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        try_begin_transfer(&state).expect("置位迁移标志");
+        let mut rx = state.hub.subscribe();
+
+        let err = execute_transfer_repo(&state, Some("p1"), "alice", "demo", "acme")
+            .await
+            .expect_err("平台拒绝应上抛");
+        assert!(err.contains("迁移仓库 alice/demo 失败"), "{err}");
+        assert!(err.contains("not allowed"), "应保留平台原文：{err}");
+        assert!(
+            !lock(&state.holder).repo_transferring,
+            "失败出口应复位迁移标志"
+        );
+        let events = drain_events(&mut rx);
+        let result_event = events
+            .iter()
+            .find(|e| e.starts_with(&format!("{EV_OPERATION_RESULT}|")))
+            .expect("应推送 operation-result");
+        assert!(result_event.contains("\"ok\":false"), "{result_event}");
+    }
+
+    #[tokio::test]
+    async fn execute_transfer_repo_invalid_target_sends_no_request_and_resets_flag() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v1/repos/alice/demo/transfer")
+            .expect(0)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+        let mut rx = state.hub.subscribe();
+
+        for target in ["", "   ", "ALICE", "/acme", "acme/", "a b", "a//b"] {
+            lock(&state.holder).repo_transferring = true;
+            let err = execute_transfer_repo(&state, Some("p1"), "alice", "demo", target)
+                .await
+                .expect_err("非法目标应被拒");
+            assert!(err.contains("迁移仓库 alice/demo 失败"), "{err}");
+            assert!(!lock(&state.holder).repo_transferring, "校验失败应复位标志");
+        }
+        let events = drain_events(&mut rx);
+        assert!(events.iter().all(|e| e.contains("\"ok\":false")));
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.starts_with(&format!("{EV_REPO_TRANSFERRED}|")))
+        );
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn execute_transfer_repo_cache_failure_rolls_back_memory() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/api/v1/repos/alice/demo/transfer")
+            .with_status(202)
+            .expect(1)
+            .create_async()
+            .await;
+        let p1 = gitea_platform("p1", &server.url());
+        let mut row = repo_summary("alice", "demo", Vec::new());
+        row.web_url = Some("https://git.example.com/alice/demo".into());
+        let state = test_state(vec![p1], Some("p1"), vec![("p1".into(), vec![row])]).await;
+        try_begin_transfer(&state).expect("置位迁移标志");
+        // 关闭数据库池使缓存落库失败。
+        state.db.close().await;
+        let mut rx = state.hub.subscribe();
+
+        let err = execute_transfer_repo(&state, Some("p1"), "alice", "demo", "acme")
+            .await
+            .expect_err("写库失败应上抛");
+        assert!(err.contains("已迁移"), "{err}");
+        assert!(err.contains("本地列表写入失败"), "{err}");
+        assert!(
+            !lock(&state.holder).repo_transferring,
+            "写库失败出口应复位标志"
+        );
+        {
+            let holder = lock(&state.holder);
+            let row = &holder.repos_cache["p1"][0];
+            assert_eq!(row.owner, "alice", "内存应回滚旧归属");
+            assert_eq!(row.full_name, "alice/demo");
+            assert_eq!(
+                row.web_url.as_deref(),
+                Some("https://git.example.com/alice/demo"),
+                "内存应回滚旧网页地址"
+            );
+        }
+        let events = drain_events(&mut rx);
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.starts_with(&format!("{EV_REPO_TRANSFERRED}|"))),
+            "写库失败不得推送成功事件"
+        );
+        assert!(has_event(&events, EV_OPERATION_RESULT));
     }
 
     #[tokio::test]

@@ -36,6 +36,7 @@ import {
   openPlatformDeleteConfirm,
   openPlatformDialog,
   openRepoDeleteConfirm,
+  openRepoTransferConfirm,
   type CreateTargetState,
 } from "./dialogs";
 import { openRepoEditDialog, type RepoEditHandle } from "./repo-edit";
@@ -78,6 +79,7 @@ const state = {
   repos: [] as RepoSummary[],
   loading: false,
   repoDeleting: false,
+  repoTransferring: false,
   message: null as string | null,
   search: "",
   sort: null as SortState | null,
@@ -163,8 +165,12 @@ function renderTopBar(): void {
   if (!platformEl || !refreshBtn || !msgEl) return;
   const sp = selectedPlatform();
   platformEl.textContent = `平台：${sp?.name ?? "（未选择）"}`;
-  refreshBtn.disabled = state.loading || state.repoDeleting;
-  refreshBtn.title = state.repoDeleting ? "仓库删除进行中，完成后可刷新" : "";
+  refreshBtn.disabled = state.loading || state.repoDeleting || state.repoTransferring;
+  refreshBtn.title = state.repoDeleting
+    ? "仓库删除进行中，完成后可刷新"
+    : state.repoTransferring
+      ? "仓库迁移进行中，完成后可刷新"
+      : "";
   if (state.message) {
     msgEl.removeAttribute("hidden");
     msgEl.textContent = state.message;
@@ -508,6 +514,27 @@ function openRepoEdit(repo: RepoSummary): void {
   }
 }
 
+function openRepoTransfer(repo: RepoSummary): void {
+  const sp = selectedPlatform();
+  const owners = state.repos.map((r) => r.owner);
+  openRepoTransferConfirm({
+    draft: { owner: repo.owner, name: repo.name, full_name: repo.full_name },
+    platformName: sp?.name ?? "",
+    platformType: sp?.platform_type ?? "gitea",
+    owners,
+    onConfirm: (target) => {
+      state.repoTransferring = true;
+      renderTopBar();
+      showToast(`正在迁移仓库 ${repo.owner}/${repo.name} 至 ${target} …`, "sticky");
+      api.transferRepo(repo.owner, repo.name, target).catch((e) => {
+        state.repoTransferring = false;
+        renderTopBar();
+        showError(errText(e));
+      });
+    },
+  });
+}
+
 function openRepoDelete(repo: RepoSummary): void {
   const sp = selectedPlatform();
   const groupControlUrl =
@@ -583,6 +610,23 @@ function subscribeEvents(): void {
     renderRepoTable();
     renderTopBar();
   });
+  api.onRepoTransferred((e) => {
+    if (e.platform_id !== state.selectedId) return;
+    const applyTransfer = (r: RepoSummary): RepoSummary =>
+      r.owner === e.owner && r.name === e.name
+        ? { ...r, owner: e.new_owner, full_name: e.new_full_name, web_url: null }
+        : r;
+    state.repos = state.repos.map(applyTransfer);
+    if (
+      state.selectedRepo &&
+      state.selectedRepo.owner === e.owner &&
+      state.selectedRepo.name === e.name
+    ) {
+      state.selectedRepo = applyTransfer(state.selectedRepo);
+    }
+    renderRepoTable();
+    renderTopBar();
+  });
   api.onMirrorsLoaded((e) => {
     repoEditHandle?.setMirrors(e.mirrors);
     if (e.source === "action") {
@@ -617,8 +661,9 @@ function subscribeEvents(): void {
       batchOpResolver = null;
       resolve(e.ok);
     }
-    // 任何操作结果到达即代表后台操作结束：复位删除/镜像执行中标志。
+    // 任何操作结果到达即代表后台操作结束：复位删除/迁移/镜像执行中标志。
     state.repoDeleting = false;
+    state.repoTransferring = false;
     state.loading = false;
     repoEditHandle?.setMirrorApplying(false);
     renderTopBar();
@@ -947,7 +992,30 @@ function bindEvents(): void {
             },
           },
           { label: "编辑", onSelect: () => openRepoEdit(repo) },
-          { label: "删除", onSelect: () => openRepoDelete(repo) },
+          {
+            label: "迁移",
+            disabled: state.repoDeleting || state.repoTransferring || state.loading,
+            title: state.repoDeleting
+              ? "仓库删除进行中"
+              : state.repoTransferring
+                ? "仓库迁移进行中"
+                : state.loading
+                  ? "仓库列表加载中"
+                  : undefined,
+            onSelect: () => openRepoTransfer(repo),
+          },
+          {
+            label: "删除",
+            disabled: state.repoDeleting || state.repoTransferring || state.loading,
+            title: state.repoDeleting
+              ? "仓库删除进行中"
+              : state.repoTransferring
+                ? "仓库迁移进行中"
+                : state.loading
+                  ? "仓库列表加载中"
+                  : undefined,
+            onSelect: () => openRepoDelete(repo),
+          },
         ],
       });
     });

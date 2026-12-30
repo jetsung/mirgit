@@ -75,7 +75,7 @@ just frontend-dev   # 终端 2
 # 发布构建（先前端后 Rust）
 just build
 
-# 运行测试（后端 mockito 单测 + 前端 astro check/vitest）
+# 运行测试（后端 mockito 单测 + 前端类型检查/vitest）
 just check
 ```
 
@@ -164,7 +164,7 @@ MIRGIT_CACHE_URL='redis://valkey:6379/0' \
 
 `.github/workflows/` 提供七条流水线：
 
-- `ci.yml`：`main`/`dev*` 推送与 PR——前端（`npm ci`、`astro check`、`vitest`、`astro build`）与
+- `ci.yml`：`main`/`dev*` 推送与 PR——前端（`npm ci`、`npm run typecheck`、`vitest`、`astro build`）与
   Rust（`cargo fmt --check`、`clippy --all-targets -- -D warnings`、`cargo test`）并行校验。
 - `docker-dev.yml`：`dev*` 分支相关路径变更——构建 amd64/arm64 镜像并推送
   `ghcr.io/jetsung/mirgit:dev`（多架构清单）。

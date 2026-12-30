@@ -12,7 +12,6 @@ repo_url = "https://github.com/jetsung/mirgit"
 repo_name = "jetsung/mirgit"
 edit_uri = "edit/dev/docs/"
 copyright = "Copyright &copy; 2026 Jetsung Chan"
-language = "zh"
 
 # 自定义 CSS：拓宽正文列（默认 .md-grid 限 61rem，见 docs/stylesheets/extra.css）。
 extra_css = ["stylesheets/extra.css"]
@@ -98,3 +97,15 @@ pymdownx.tabbed.alternate_style = true
 pymdownx.tabbed.combine_header_slug = true
 pymdownx.tasklist.custom_checkbox = true
 pymdownx.tilde = {}
+
+# AI 入口文档：构建时在站点根生成 llms.txt（分节索引）与 llms-full.txt（全文单文件），
+# 页面链接基于 site_url（https://mirgit.gcli.cn），部署后经 /llms.txt 访问。
+[project.plugins.llmstxt]
+full_output = "llms-full.txt"
+
+[project.plugins.llmstxt.sections]
+"指南" = ["index.md", "02-getting-started.md", "03-configuration.md", "06-development.md"]
+"架构设计" = ["01-architecture.md"]
+"平台提供商" = ["04-providers.md", "API.md"]
+"API 参考" = ["05-api.md"]
+"功能规范" = ["SPEC.md"]

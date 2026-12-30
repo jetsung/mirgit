@@ -17,6 +17,8 @@ pub const EV_REPO_DETAILS_LOADED: &str = "repo-details-loaded";
 pub const EV_REPO_UPDATED: &str = "repo-updated";
 /// 远端仓库删除完成。
 pub const EV_REPO_DELETED: &str = "repo-deleted";
+/// 远端仓库迁移完成（列表行就地更新新归属）。
+pub const EV_REPO_TRANSFERRED: &str = "repo-transferred";
 /// 推送镜像列表（加载/增删后的刷新共用）。
 pub const EV_MIRRORS_LOADED: &str = "mirrors-loaded";
 /// 目标仓库存在性检测结果（镜像区「创建」第一步）。
@@ -57,6 +59,16 @@ pub struct RepoDeletedEvent {
     pub platform_id: String,
     pub owner: String,
     pub name: String,
+}
+
+/// 远端仓库已迁移（`owner`/`name` 为旧身份用于定位行；新归属见 `new_owner`/`new_full_name`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoTransferredEvent {
+    pub platform_id: String,
+    pub owner: String,
+    pub name: String,
+    pub new_owner: String,
+    pub new_full_name: String,
 }
 
 /// 推送镜像列表事件：`source` 标记是主动刷新还是增删操作的收尾刷新，
@@ -235,6 +247,38 @@ mod tests {
         })
         .unwrap();
         assert_no_secret(&result);
+
+        let transferred = serde_json::to_string(&RepoTransferredEvent {
+            platform_id: e.id.clone(),
+            owner: "alice".into(),
+            name: "demo".into(),
+            new_owner: "acme".into(),
+            new_full_name: "acme/demo".into(),
+        })
+        .unwrap();
+        assert_no_secret(&transferred);
+    }
+
+    #[test]
+    fn repo_transferred_event_serializes_snake_case_fields() {
+        let value = serde_json::to_value(RepoTransferredEvent {
+            platform_id: "p1".into(),
+            owner: "alice".into(),
+            name: "demo".into(),
+            new_owner: "acme".into(),
+            new_full_name: "acme/demo".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "platform_id": "p1",
+                "owner": "alice",
+                "name": "demo",
+                "new_owner": "acme",
+                "new_full_name": "acme/demo",
+            })
+        );
     }
 
     #[test]

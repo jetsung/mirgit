@@ -42,11 +42,11 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
   Hash `mirgit:repo_cache`（field = `platform_id`，value = 仓库摘要 JSON）。
 - 写路径顺序：**先写数据库（入库）→ 再同步更新 Redis / Valkey（HSET / HDEL）→
   再向前端推送数据**；Redis 写失败仅告警、不回滚已入库数据；数据库写失败则上抛
-  （删除仓库场景回滚内存）。
+  （删除仓库与迁移仓库的写库失败场景回滚内存）。
 - 进程内 `repos_cache` 始终是全量读热缓存：启动时从数据库全量加载（真源），
   配置 Redis / Valkey 时用数据库内容原子回填（`DEL` + `HSET` 事务，清除陈旧字段）；
   切换平台立即显示。
-- 每平台一份快照；**刷新成功 / 仓库详情更新 / 仓库删除 / 镜像列表更新后**覆写；拉取失败不写。
+- 每平台一份快照；**刷新成功 / 仓库详情更新 / 仓库删除 / 仓库迁移 / 镜像列表更新后**覆写；拉取失败不写。
 - 删除平台时数据库缓存行与 Redis / Valkey 字段一并删除；已配置缓存服务但启动时
   连接失败则启动报错（不静默降级）。
 
@@ -62,6 +62,7 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 | update_repo_metadata | 更新 description / 主页 / 可见性 |
 | create_repo | 建仓：owner 等于配置用户名走个人端点，否则组织/群组端点 |
 | delete_repo | 删除仓库（**不可逆**，UI 侧必须先二次确认）；每个平台都必须各自实现 |
+| transfer_repo | 将仓库转移给指定用户/组织（支持多段归属路径）；每个平台都必须各自实现 |
 
 列表展示统一使用 **`org/repo` 全路径（含子孙级）**：
 Gitea/Forgejo/GitHub 用 `full_name`；GitLab/Codeup 用 `path_with_namespace`
@@ -76,6 +77,7 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   建仓 `POST /user/repos` 或 `POST /orgs/{owner}/repos` `{name, private, auto_init}`
 - 权限过滤：`permissions.admin == true`
 - 删除仓库 `DELETE /repos/{owner}/{repo}`（204 即成功；路径段按需转义）
+- 迁移仓库 `POST /repos/{owner}/{repo}/transfer` `{new_owner}`（2xx 即成功；需仓库管理员权限；**未实测**）
 - 推送镜像：列表 `GET /repos/{owner}/{repo}/push_mirrors`；创建
   `POST /repos/{owner}/{repo}/push_mirrors` `{remote_address, remote_username, remote_password, interval, sync_on_commit}`；
   删除 `DELETE /repos/{owner}/{repo}/push_mirrors/{remote_name}`。
@@ -88,7 +90,7 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
 
 ### 4.2 Forgejo
 - 与 Gitea 同构（源自同一 v1 API），但**独立实现**：Forgejo 已与 Gitea 硬分叉，
-  允许未来接口/字段差异各自演进；行为当前同 §4.1（含删除仓库 `DELETE /repos/{owner}/{repo}`）。
+  允许未来接口/字段差异各自演进；行为当前同 §4.1（含删除仓库 `DELETE /repos/{owner}/{repo}` 与迁移仓库 `POST /repos/{owner}/{repo}/transfer`）。
 - 推送镜像契约同 §4.1（含 `interval` 恒 `"0"`、`sync_on_commit` 恒 `true`）；
   Forgejo 把「`interval` 解析失败」与「短于 `Mirror.MinInterval`」合并为同一个 400 分支，
   且额外校验 `remote_address` **不得内嵌凭据**（含 `user:token@` 会被直接拒绝）。
@@ -103,6 +105,9 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
 - 删除仓库 `DELETE /repos/{owner}/{repo}`（**须跟随 301/307**：仓库改名后平台以重定向
   给出新路径，不跟随会把删除请求丢在旧地址上；令牌需 `delete_repo` scope
   或细粒度令牌 Administration: write）
+- 迁移仓库 `POST /repos/{owner}/{repo}/transfer` `{new_owner}`（202 即受理；跟随 307 重定向；
+  需仓库 admin 权限——经典令牌 `repo` scope 或细粒度 `Administration: write`；迁移到**个人账号**
+  需对方接受后才完成；**未实测**）
 
 ### 4.4 AtomGit
 - API 根 `https://api.atomgit.com/api/v5`
@@ -143,6 +148,8 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   `{name, path, public, auto_init, default_branch: "main", description}`（`public` 数字、与 private 取反）
 - 权限过滤：单数 `permission.admin == true`
 - 删除仓库 `DELETE /repos/{owner}/{repo}`（**已实测有效**：真实删除成功返回 2xx）
+- 迁移仓库 `POST /repos/{owner}/{repo}/transfer` `{new_owner}`（仓库寻址用 `path`，缺失回退 `name`；
+  Bearer 鉴权；**未实测**）
 
 ### 4.5 GitLab
 - API 根 `{base_url}/api/v4`
@@ -156,6 +163,9 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   `GET /namespaces?search=` 按 `full_path` 大小写不敏感匹配
 - 删除仓库 `DELETE /projects/{url-encoded path}`（**202 即成功**；删除后项目进入回收站，
   需令牌 `api` scope 且当前用户为 Owner）
+- 迁移仓库 `PUT /projects/{url-encoded path}/transfer` `{namespace}`（目标为路径字符串，
+  多段路径原样放在 JSON 体内；需令牌 `api` scope 且当前用户对项目与目标命名空间有权限（通常 Owner）；
+  **未实测**）
 
 ### 4.6 CNB
 - API 根 `https://api.cnb.cool`
@@ -174,6 +184,9 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   未开启时删除必然失败。设置页为 `https://cnb.cool/<组织>/-/settings/groupControl`
   （多级归属取路径首段的顶层组织）。应用侧的做法：删除确认窗**多一行说明 + 一键跳转该设置页**，
   失败提示里也点名这个开关（详见 §6.11）。
+- 迁移仓库 `POST /{owner}/{repo}/-/transfer` `{source, target}`（`source` 为 `owner/repo`、
+  `target` 为目标归属；需 `repo-manage:rw` 与 `repo-code:rw`；不发送删除专用的 identity ticket 头；
+  **未实测**）
 
 ### 4.7 Codeup（阿里云云效）
 - API 根 `https://openapi-rdc.aliyuncs.com`
@@ -199,6 +212,9 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   才算删除成功，否则取 `errorMessage`/`message`/`errorCode` 作为原因上抛。
 - **显示路径剥离首段组织名**（组织与内部群组常同名，`jetsung/jetsung/x` 显示为 `jetsung/x`）；
   数据层保留完整归属路径供 API 调用
+- 迁移仓库 `POST /oapi/v1/codeup/organizations/{orgId}/repositories/transfer` `{groupId, repositoryId}`：
+  先解析源组织与源仓库内部数字 id，目标多段归属经目标组织 namespace 解析群组 id、单段用目标组织 id
+  （解析不到即报错且零 POST）；2xx 响应体 `success`/`result` 为布尔 `false` 时上抛；**未实测**
 
 ## 6. 用户界面
 
@@ -253,10 +269,12 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
 - **最后更新列单行完整显示**（不折行，溢出裁剪），列宽随内容自动撑开。
 - **描述列**：默认截断为 30 个字符（超出以 `...` 结尾），悬停 tooltip 显示完整描述（多行按行渲染）；
   **浏览器最大化时不截断**——完整显示描述（长内容自动折行）。
-- **右键仓库名**：菜单「访问 / 编辑 / 删除」：
+- **右键仓库名**：菜单「访问 / 编辑 / 迁移 / 删除」：
   - 「访问」浏览器打开仓库页面（来源为平台响应，缺失时由平台站点地址 + owner/repo 推导）；
-  - 「删除」位于「编辑」**下方**，点击**只打开二次确认窗**，绝不在此直接发起删除请求；
-    仓库删除进行中或列表正在加载时该项置灰（见 §6.11）；
+  - 「迁移」位于「编辑」与「删除」**之间**，点击只打开迁移确认窗（见 §6.12）；
+    仓库删除/迁移进行中或列表正在加载时「迁移」与「删除」均置灰；
+  - 「删除」位于「迁移」**下方**，点击**只打开二次确认窗**，绝不在此直接发起删除请求；
+    仓库删除/迁移进行中或列表正在加载时该项置灰（见 §6.11）；
   - 「编辑」打开**仓库信息编辑弹窗**（标签页方式：「仓库信息」与「仓库镜像」两个标签页；
     **标题（`编辑仓库：<仓库名>`）加粗**；页签维持「仓库信息 / 仓库镜像」两个可切换标签的原样
     （不额外加边框/底色，实测那样反而更难辨认），可点击性由**全局手型光标**提示（见 6.1）；
@@ -493,7 +511,26 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
   权限不足（**401 与 403 都算**，CNB 的 scope 不足回 401）时在原文后追加一句该操作所需的权限/scope，
   且原文与提示必须拼成**同一条消息**（否则界面只显示其中一句）；错误文案不得含裸令牌。
 
-### 6.12 应用图标与站点品牌
+### 6.12 仓库迁移（远端）
+
+- **入口**：仓库表右键菜单「迁移」（位于「编辑」与「删除」之间）；删除或迁移进行中、或仓库列表加载中时置灰。
+- **确认弹窗**（`Modal`，背景点击与 Esc 不关闭）：标题「迁移仓库」加粗；正文逐行展示当前平台（名称与类型）
+  与仓库 `full_name`，字段名加粗；目标输入框「目标用户/组织：」带当前仓库列表 owner 去重后的
+  `<datalist>` 候选，同时允许自由输入任意单段或多段路径（如 `acme`、`group/sub`）；
+  平台差异弱化说明：GitHub 个人目标需对方接受、GitLab 需 `api` scope 及目标命名空间权限、
+  CNB 需 `repo-manage:rw` 与 `repo-code:rw`、Codeup 目标代码组需已存在，其余平台说明目标用户/组织需存在且有权限；
+  行内错误区：目标为空、含空白/空路径段/首尾 `/`、或与当前 owner 相同（忽略大小写）时显示错误、
+  不发请求、不关窗；确认后关闭弹窗再发起请求。
+- **执行与互斥**：迁移经限流退避包装后异步发出；进行中显示「正在迁移仓库 … 至 …」的长驻提示，
+  期间**禁用顶栏「刷新」与仓库右键「迁移」「删除」**；迁移与删除共享互斥（同一时刻只允许一项），
+  无论成功或失败均复位互斥标志，失败时透传平台原文与 401/403 权限提示（不含裸令牌）。
+- **成功后的收尾**：不重拉列表——后端按旧 `owner`/`name` 就地更新缓存行
+  （`owner = 新归属`、`full_name = <新归属>/<name>`、`web_url` 清空，仓库名与其余字段不变）并落盘；
+  成功后推送 `repo-transferred` 事件（`platform_id`、旧 `owner`/`name`、`new_owner`、`new_full_name`）
+  与成功提示；前端仅在事件属于当前选中平台时原地更新匹配行与选中项（`web_url = null`），不整表刷新。
+  若远端迁移成功但本地缓存写库失败，回滚内存列表并明确提示「已迁移，但本地列表写入失败」。
+
+### 6.13 应用图标与站点品牌
 
 - **单一图标资产源**：品牌图标资产为 `assets/icons/mirgit.svg`；浏览器标签页 favicon 与部署实例品牌资产均由该资产派生，确保同源 artwork。图标采用深色圆角矩形底与青紫渐变对称双弧，在浅色与深色主题下均有良好对比。
 - **favicon 输出**：`GET /favicon.ico` 返回内嵌品牌图标（优先 `favicon.ico`/`favicon.png`，兜底 `mirgit.svg` 以 `image/svg+xml` 输出），浏览器标签页显示该 artwork；前端入口以 `/favicon.svg` 链接同一资产。

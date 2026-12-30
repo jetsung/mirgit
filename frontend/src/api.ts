@@ -15,6 +15,7 @@ import type {
   ProgressEvent,
   RepoDeletedEvent,
   RepoDetailsLoadedEvent,
+  RepoTransferredEvent,
   RepoMetadataUpdate,
   RepoSummary,
   RepoUpdatedEvent,
@@ -125,6 +126,9 @@ export const updateRepo = (owner: string, name: string, update: RepoMetadataUpda
 export const deleteRepo = (owner: string, name: string) =>
   post<void>("/api/delete-repo", { owner, name });
 export const repoDeleting = () => call<boolean>("/api/repo-deleting");
+export const transferRepo = (owner: string, name: string, newOwner: string) =>
+  post<void>("/api/transfer-repo", { owner, name, new_owner: newOwner });
+export const repoTransferring = () => call<boolean>("/api/repo-transferring");
 export const mirrorApplying = () => call<boolean>("/api/mirror-applying");
 
 // ----- 镜像任务 -----
@@ -226,6 +230,8 @@ export const onRepoUpdated = (h: (p: RepoUpdatedEvent) => void) =>
   onEvent<RepoUpdatedEvent>("repo-updated", h);
 export const onRepoDeleted = (h: (p: RepoDeletedEvent) => void) =>
   onEvent<RepoDeletedEvent>("repo-deleted", h);
+export const onRepoTransferred = (h: (p: RepoTransferredEvent) => void) =>
+  onEvent<RepoTransferredEvent>("repo-transferred", h);
 export const onMirrorsLoaded = (h: (p: MirrorsLoadedEvent) => void) =>
   onEvent<MirrorsLoadedEvent>("mirrors-loaded", h);
 export const onTargetRepoChecked = (h: (p: TargetRepoCheckedEvent) => void) =>

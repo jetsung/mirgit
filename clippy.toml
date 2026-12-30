@@ -1,0 +1,5 @@
+# 配合 Cargo.toml [lints.clippy] 的 unwrap_used/expect_used/panic_used = "deny"：
+# 生产代码零 unwrap/expect/panic!，测试代码（#[cfg(test)] 与集成测试）放行。
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

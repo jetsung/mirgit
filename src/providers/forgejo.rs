@@ -351,6 +351,39 @@ impl GitProvider for ForgejoProvider {
         Ok(())
     }
 
+    /// 迁移仓库：`POST /repos/{owner}/{repo}/transfer`，载荷 `{"new_owner": ...}`（与 Gitea
+    /// 同形，实现独立以便分叉后各自演进），202 Accepted 也算成功。
+    /// 失败保留平台原文，401/403 追加权限提示。
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()> {
+        let target = super::validate_transfer_target(owner, new_owner)?;
+        let resp = self
+            .client
+            .post(format!(
+                "{}/repos/{}/transfer",
+                self.api_root,
+                super::encode_repo_path(owner, name)
+            ))
+            .header(AUTH_HEADER, format!("token {}", self.token))
+            .json(&json!({ "new_owner": target }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(super::scope_hint(
+                super::status_err_with_body(
+                    &format!("迁移 Forgejo 仓库 {owner}/{name}"),
+                    resp,
+                    &[self.token.as_str()],
+                )
+                .await,
+                status,
+                "需要仓库管理员权限，且目标用户/组织需存在",
+            ));
+        }
+        tracing::info!(owner, name, new_owner = %target, "已迁移 Forgejo 仓库");
+        Ok(())
+    }
+
     async fn list_push_mirrors(
         &self,
         owner: &str,
@@ -607,6 +640,84 @@ mod tests {
         assert!(text.contains("team/repo"), "{text}");
         assert!(text.contains("HTTP 403"), "{text}");
         assert!(text.contains("repository scoped tokens"), "{text}");
+        assert!(!text.contains("abcdefgh1234"), "裸令牌不得进文案：{text}");
+        mock.assert_async().await;
+    }
+
+    // 迁移仓库：POST /repos/{owner}/{repo}/transfer，载荷 {"new_owner": ...}，202 也算成功。
+    #[tokio::test]
+    async fn transfer_repo_sends_new_owner_payload() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v1/repos/team/repo/transfer")
+            .match_header(AUTH_HEADER, "token abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "new_owner": "acme",
+            })))
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(repo_json("repo", true))
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
+        provider
+            .transfer_repo("team", "repo", "acme")
+            .await
+            .expect("202 应判为迁移成功");
+        mock.assert_async().await;
+    }
+
+    // 非法目标在 provider 内零请求拒绝（与任务入口双重校验一致）。
+    #[tokio::test]
+    async fn transfer_repo_rejects_invalid_target_without_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v1/repos/team/repo/transfer")
+            .expect(0)
+            .create_async()
+            .await;
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
+        for target in ["", "   ", "team", "TEAM", "/acme", "a b"] {
+            assert!(
+                provider
+                    .transfer_repo("team", "repo", target)
+                    .await
+                    .is_err(),
+                "目标 {target:?} 应被拒绝"
+            );
+        }
+        mock.assert_async().await;
+    }
+
+    // 迁移失败：透传平台原文 + 追加权限提示，且不含裸令牌。
+    #[tokio::test]
+    async fn transfer_repo_reports_platform_reason_and_masks_token() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v1/repos/team/repo/transfer")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"user does not exist [name: missing]"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = ForgejoProvider::new(&server.url(), "abcdefgh1234");
+        let err = provider
+            .transfer_repo("team", "repo", "missing")
+            .await
+            .expect_err("403 应上抛");
+        let text = err.to_string();
+        assert!(text.contains("迁移 Forgejo 仓库 team/repo"), "{text}");
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(
+            text.contains("user does not exist"),
+            "应保留平台原文：{text}"
+        );
+        assert!(
+            text.contains("需要仓库管理员权限"),
+            "应追加权限提示：{text}"
+        );
         assert!(!text.contains("abcdefgh1234"), "裸令牌不得进文案：{text}");
         mock.assert_async().await;
     }

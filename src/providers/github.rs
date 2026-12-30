@@ -344,6 +344,43 @@ impl GitProvider for GitHubProvider {
         tracing::info!(owner, name, "已删除 GitHub 仓库");
         Ok(())
     }
+
+    /// 迁移仓库：`POST /repos/{owner}/{repo}/transfer`，载荷 `{"new_owner": ...}`。
+    ///
+    /// GitHub 以 202 Accepted 表示已受理（个人目标的转移可能还要对方接受才生效）。
+    /// 仓库改名/转移后平台返回 307 重定向到新路径，reqwest 对 307 保留方法，跟随即可。
+    /// 403 时补一句所需权限（经典令牌 `repo` scope 不含管理权，细粒度令牌需 Administration: write）。
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()> {
+        let target = super::validate_transfer_target(owner, new_owner)?;
+        let resp = self
+            .client
+            .post(format!(
+                "{}/repos/{}/transfer",
+                self.api_root,
+                super::encode_repo_path(owner, name)
+            ))
+            .header(AUTH_HEADER, format!("token {}", self.token))
+            .header("Accept", ACCEPT_HEADER)
+            .json(&json!({ "new_owner": target }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err = super::status_err_with_body(
+                &format!("迁移 GitHub 仓库 {owner}/{name}"),
+                resp,
+                &[self.token.as_str()],
+            )
+            .await;
+            return Err(super::scope_hint(
+                err,
+                status,
+                "GitHub 迁移仓库需当前令牌具备仓库管理权限（经典令牌 repo scope，或细粒度令牌 Administration: write）；转移给个人账户时还需对方接受",
+            ));
+        }
+        tracing::info!(owner, name, new_owner = %target, "已提交 GitHub 仓库迁移");
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -616,6 +653,113 @@ mod tests {
             "非 403 不应追加权限提示：{text}"
         );
         del.assert_async().await;
+    }
+
+    // 迁移仓库：POST /repos/{owner}/{repo}/transfer，载荷 {"new_owner": ...}，202 也算成功。
+    #[tokio::test]
+    async fn transfer_repo_sends_new_owner_payload() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v3/repos/jetsung/demo/transfer")
+            .match_header(AUTH_HEADER, "token abcdefgh1234")
+            .match_header("Accept", ACCEPT_HEADER)
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "new_owner": "acme",
+            })))
+            .with_status(202)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"name":"demo","full_name":"acme/demo"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        provider
+            .transfer_repo("jetsung", "demo", "acme")
+            .await
+            .expect("202 应判为迁移受理成功");
+        mock.assert_async().await;
+    }
+
+    // 307 重定向（仓库改名后旧路径 307）：跟随到新路径并保持 POST 载荷与鉴权头。
+    #[tokio::test]
+    async fn transfer_repo_follows_307_redirect() {
+        let mut server = mockito::Server::new_async().await;
+        let redirect = server
+            .mock("POST", "/api/v3/repos/jetsung/demo/transfer")
+            .with_status(307)
+            .with_header("location", "/api/v3/repos/renamed/demo/transfer")
+            .expect(1)
+            .create_async()
+            .await;
+        let followed = server
+            .mock("POST", "/api/v3/repos/renamed/demo/transfer")
+            .match_header(AUTH_HEADER, "token abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "new_owner": "acme",
+            })))
+            .with_status(202)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        provider
+            .transfer_repo("jetsung", "demo", "acme")
+            .await
+            .expect("307 跟随应成功");
+        redirect.assert_async().await;
+        followed.assert_async().await;
+    }
+
+    // 非法目标在 provider 内零请求拒绝（与任务入口双重校验一致）。
+    #[tokio::test]
+    async fn transfer_repo_rejects_invalid_target_without_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v3/repos/jetsung/demo/transfer")
+            .expect(0)
+            .create_async()
+            .await;
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        for target in ["", "   ", "jetsung", "JETSUNG", "/acme", "a b"] {
+            assert!(
+                provider
+                    .transfer_repo("jetsung", "demo", target)
+                    .await
+                    .is_err(),
+                "目标 {target:?} 应被拒绝"
+            );
+        }
+        mock.assert_async().await;
+    }
+
+    // 迁移失败：透传平台原文 + 追加权限提示，且不含裸令牌。
+    #[tokio::test]
+    async fn transfer_repo_reports_platform_reason_and_masks_token() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/v3/repos/jetsung/demo/transfer")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"Must have admin rights to Repository."}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = GitHubProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        let text = provider
+            .transfer_repo("jetsung", "demo", "acme")
+            .await
+            .expect_err("403 应上抛")
+            .to_string();
+        assert!(text.contains("迁移 GitHub 仓库 jetsung/demo"), "{text}");
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(text.contains("Must have admin rights"), "{text}");
+        assert!(
+            text.contains("Administration: write"),
+            "应追加权限提示：{text}"
+        );
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        mock.assert_async().await;
     }
 
     #[test]

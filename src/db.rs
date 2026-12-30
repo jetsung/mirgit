@@ -18,7 +18,7 @@ use sqlx::any::{AnyConnectOptions, AnyPoolOptions, AnyRow, install_default_drive
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{AnyPool, ConnectOptions};
 
-use crate::models::{PlatformEntry, PlatformType};
+use crate::models::PlatformEntry;
 
 /// 数据库后端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +64,12 @@ impl DbPool {
     /// 当前连接的后端。
     pub fn backend(&self) -> DbBackend {
         self.backend
+    }
+
+    /// 关闭底层连接池（仅测试用于模拟落库失败）。
+    #[cfg(test)]
+    pub async fn close(&self) {
+        self.inner.close().await;
     }
 
     /// 按后端选择迁移目录并执行迁移。
@@ -181,7 +187,8 @@ pub mod platforms {
             .context("清空平台表失败")?;
         for (idx, p) in platforms.iter().enumerate() {
             let org_map = serde_json::to_string(&p.org_map).context("序列化组织映射失败")?;
-            let platform_type = serde_json::to_value(p.platform_type).expect("序列化平台类型");
+            let platform_type =
+                serde_json::to_value(p.platform_type).context("序列化平台类型失败")?;
             let platform_type = platform_type.as_str().unwrap_or("gitea");
             sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()))
                 .bind(&p.id)
@@ -218,13 +225,6 @@ pub mod platforms {
             platform_type: serde_json::from_value(serde_json::Value::String(platform_type))
                 .unwrap_or_default(),
         })
-    }
-
-    /// 平台类型与数据库字符串的往返（serde 小写命名）。
-    #[allow(dead_code)]
-    pub fn platform_type_roundtrip(pt: PlatformType) -> PlatformType {
-        serde_json::from_value(serde_json::to_value(pt).expect("序列化平台类型"))
-            .expect("平台类型应可往返")
     }
 }
 
@@ -384,6 +384,7 @@ pub mod repo_cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::PlatformType;
 
     async fn test_pool(tag: &str) -> DbPool {
         let dir = std::env::temp_dir().join(format!("mirgit-db-{tag}-{}", uuid::Uuid::new_v4()));

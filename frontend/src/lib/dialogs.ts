@@ -1,6 +1,6 @@
 /**
  * 弹窗集合（纯原生 DOM + 事件委托，无框架）：
- * 平台添加/编辑、平台删除确认、全局设置、创建目标仓库确认、仓库删除确认。
+ * 平台添加/编辑、平台删除确认、全局设置、创建目标仓库确认、仓库删除确认、仓库迁移确认。
  * 所有动态文本经 esc() 转义；背景点击与 Esc 不关闭（Modal 语义）。
  */
 import * as api from "../api";
@@ -570,6 +570,116 @@ export interface RepoDeletePending {
   name: string;
   /** `org/repo` 显示路径（仅用于文案，请求参数用 owner/name）。 */
   full_name: string;
+}
+
+// ---------- 仓库迁移确认 ----------
+
+export interface RepoTransferPending {
+  owner: string;
+  name: string;
+  /** `org/repo` 显示路径（仅用于文案，请求参数用 owner/name）。 */
+  full_name: string;
+}
+
+/** 校验迁移目标归属：返回裁剪后的目标路径或行内错误文案。 */
+export function validateTransferTarget(
+  owner: string,
+  raw: string,
+): { ok: true; target: string } | { ok: false; message: string } {
+  const target = raw.trim();
+  if (target === "") {
+    return { ok: false, message: "请输入目标用户/组织名" };
+  }
+  if (/\s/.test(target)) {
+    return { ok: false, message: "目标不能包含空白字符" };
+  }
+  if (target.startsWith("/") || target.endsWith("/") || target.includes("//")) {
+    return { ok: false, message: "目标路径不能以 / 开头或结尾，也不能包含空路径段" };
+  }
+  if (target.toLowerCase() === owner.trim().toLowerCase()) {
+    return { ok: false, message: "目标不能与当前归属相同" };
+  }
+  return { ok: true, target };
+}
+
+function transferGuidance(platformType: string): string {
+  switch (platformType) {
+    case "github":
+      return "GitHub：迁移到个人账号需对方接受后才会完成；当前账号需具备仓库 admin 权限。";
+    case "gitlab":
+      return "GitLab：令牌需具备 api scope，且当前用户对项目与目标命名空间有权限（通常为 Owner）。";
+    case "cnb":
+      return "CNB：令牌需同时具备 repo-manage:rw 与 repo-code:rw 权限。";
+    case "codeup":
+      return "Codeup：目标代码组（或组织）需已存在，且当前账号对源仓库与目标代码组均有管理权限。";
+    default:
+      return "目标用户/组织需已存在，且当前账号具有管理该仓库的权限。";
+  }
+}
+
+export function openRepoTransferConfirm(opts: {
+  draft: RepoTransferPending;
+  platformName: string;
+  platformType: string;
+  /** 当前仓库列表中已有的归属候选（可重复，弹窗内自行去重）。 */
+  owners: string[];
+  onConfirm: (target: string) => void;
+}): void {
+  const typeLabel =
+    PLATFORM_TYPE_DISPLAY[opts.platformType as PlatformType] ?? opts.platformType;
+  const owners = Array.from(new Set(opts.owners))
+    .filter((o) => o !== opts.draft.owner)
+    .sort((a, b) => a.localeCompare(b));
+  const modal = createModal({ title: "迁移仓库", width: 380 });
+  modal.body.innerHTML = `
+    <div class="repo-transfer-confirm">
+      <div class="rt-field">
+        <span class="rt-name">当前平台：</span>
+        <span>${esc(opts.platformName)}（${esc(typeLabel)}）</span>
+      </div>
+      <div class="rt-field">
+        <span class="rt-name">仓库：</span>
+        <span>${esc(opts.draft.full_name)}</span>
+      </div>
+      <label class="rt-field rt-input-row">
+        <span class="rt-name">目标用户/组织：</span>
+        <input type="text" class="rt-input" list="repo-transfer-owners" placeholder="例如 acme 或 group/sub" autocomplete="off" />
+      </label>
+      <datalist id="repo-transfer-owners">
+        ${owners.map((o) => `<option value="${esc(o)}"></option>`).join("")}
+      </datalist>
+      <p class="rt-weak">${esc(transferGuidance(opts.platformType))}</p>
+      <div class="rt-error" role="alert" hidden></div>
+      <div class="confirm-actions">
+        <button type="button" data-act="confirm">确认迁移</button>
+        <button type="button" data-act="cancel">取消</button>
+      </div>
+    </div>`;
+  const input = modal.body.querySelector<HTMLInputElement>(".rt-input")!;
+  const errorEl = modal.body.querySelector<HTMLElement>(".rt-error")!;
+  const showError = (message: string) => {
+    errorEl.textContent = message;
+    errorEl.removeAttribute("hidden");
+    input.focus();
+  };
+  const submit = () => {
+    const result = validateTransferTarget(opts.draft.owner, input.value);
+    if (!result.ok) {
+      showError(result.message);
+      return;
+    }
+    modal.close();
+    opts.onConfirm(result.target);
+  };
+  modal.body.querySelector<HTMLButtonElement>('[data-act="confirm"]')!.addEventListener("click", submit);
+  modal.body.querySelector<HTMLButtonElement>('[data-act="cancel"]')!.addEventListener("click", () => modal.close());
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  });
+  input.focus();
 }
 
 export function openRepoDeleteConfirm(opts: {

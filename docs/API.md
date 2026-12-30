@@ -75,6 +75,7 @@ AtomGit 为单数 `permission.admin`，GitLab 通过服务端 `min_access_level=
 | PATCH | `/api/v1/repos/{owner}/{repo}` | 更新元数据 `{description, website, private}` |
 | POST | `/api/v1/user/repos` 或 `/api/v1/orgs/{owner}/repos` | 建仓 `{name, private, auto_init}`（携带源仓库描述） |
 | DELETE | `/api/v1/repos/{owner}/{repo}` | 删除仓库（204 即成功） |
+| POST | `/api/v1/repos/{owner}/{repo}/transfer` | 迁移仓库 `{new_owner}`（2xx 含 202 即成功；需仓库管理员权限；**待实测**） |
 | GET | `/api/v1/user` | 当前用户登录名（建仓端点判定） |
 | GET | `/api/v1/repos/{owner}/{repo}/push_mirrors` | 镜像列表（`remote_address`→`url`、`sync_on_commit`→`force`、`last_error` 非空→失败 1 次） |
 | POST | `/api/v1/repos/{owner}/{repo}/push_mirrors` | 创建镜像 `{remote_address, remote_username, remote_password, interval, sync_on_commit}` |
@@ -95,7 +96,8 @@ AtomGit 为单数 `permission.admin`，GitLab 通过服务端 `min_access_level=
   后续差异各自演进。
 - 推送镜像契约同 Gitea（`interval` 恒 `"0"`、`sync_on_commit` 恒 `true`）；
   Forgejo 额外校验 `remote_address` **不得内嵌凭据**（含 `user:token@` 直接拒绝）。
-- 删除仓库 `DELETE /api/v1/repos/{owner}/{repo}`；详情 / 更新 / 建仓同 Gitea。
+- 删除仓库 `DELETE /api/v1/repos/{owner}/{repo}`；详情 / 更新 / 建仓 / 迁移同 Gitea
+  （迁移 `POST /api/v1/repos/{owner}/{repo}/transfer` `{new_owner}`，**待实测**）。
 
 ## 5. GitLab
 
@@ -111,6 +113,7 @@ AtomGit 为单数 `permission.admin`，GitLab 通过服务端 `min_access_level=
 | PUT | `/api/v4/projects/{url-encoded path}` | 更新元数据 `{description, visibility}`（`"private"` / `"public"`） |
 | POST | `/api/v4/projects` | 建仓 `{name, path, description, visibility, namespace_id?}` |
 | DELETE | `/api/v4/projects/{url-encoded path}` | 删除仓库（**202 即成功**，项目进入回收站；需 Owner） |
+| PUT | `/api/v4/projects/{url-encoded path}/transfer` | 迁移仓库 `{namespace: 目标路径}`（多段原样；需 `api` scope + Owner；**未实测**） |
 | GET | `/api/v4/projects/{url-encoded path}/remote_mirrors` | 镜像列表（`enabled`→`force`、`last_error` 非空→失败 1 次） |
 | POST | `/api/v4/projects/{url-encoded path}/remote_mirrors` | 创建镜像 `{url: 带凭据目标地址, enabled}` |
 | DELETE | `/api/v4/projects/{url-encoded path}/remote_mirrors/{mirror_id}` | 删除镜像（数字 id 字符串） |
@@ -135,6 +138,7 @@ AtomGit 为单数 `permission.admin`，GitLab 通过服务端 `min_access_level=
 | PATCH | `/repos/{owner}/{repo}` | 更新元数据 `{description, homepage, private}` |
 | POST | `/user/repos` 或 `/orgs/{owner}/repos` | 建仓 `{name, private, auto_init}` |
 | DELETE | `/repos/{owner}/{repo}` | 删除仓库（需 `delete_repo` scope；**跟随 301/307 重定向**） |
+| POST | `/repos/{owner}/{repo}/transfer` | 迁移仓库 `{new_owner}`（202 受理即成功；跟随 307；需 admin 权限；**待实测**） |
 | GET | `/user` | 当前用户登录名（建仓端点判定） |
 
 GitHub 仓库不支持配置推送镜像（不支持作为镜像载体），但可作为其他平台的镜像目标。
@@ -154,6 +158,7 @@ GitHub 仓库不支持配置推送镜像（不支持作为镜像载体），但�
 | PATCH | `/api/v5/repos/{owner}/{repo}` | 更新元数据 `{name, description, homepage, private}`（先取详情回填显示名） |
 | POST | `/api/v5/user/repos` 或 `/api/v5/orgs/{owner}/repos` | 建仓 `{name, path, public, auto_init, default_branch, description}` |
 | DELETE | `/api/v5/repos/{owner}/{repo}` | 删除仓库（已实测有效） |
+| POST | `/api/v5/repos/{owner}/{repo}/transfer` | 迁移仓库 `{new_owner}`（2xx 即成功；寻址用 `path`；**待实测**） |
 | GET | `/api/v5/repos/{owner}/{repo}/push_remote_mirrors` | 推送镜像列表（url/force/is_private/失败次数/时间戳） |
 | POST | `web-api/api/v2/projects/{id}/push_remote_mirrors` | 创建镜像（网页令牌 + 浏览器 UA/Referer/Origin） |
 | DELETE | `web-api/api/v2/projects/{id}/push_remote_mirrors/{mirror_id}` | 删除镜像（网页令牌；数字项目 id） |
@@ -185,12 +190,15 @@ GitHub 仓库不支持配置推送镜像（不支持作为镜像载体），但�
 | PATCH | `/{owner}/{repo}` | 更新元数据 `{description, visibility}` |
 | POST | `/{owner}/-/repos` | 建仓 `{name, description, visibility}` |
 | DELETE | `/{owner}/{repo}` | 删除仓库（路径**无 `/-/`**；**必带 `x-cnb-identity-ticket` 请求头，空值也发**） |
+| POST | `/{owner}/{repo}/-/transfer` | 迁移仓库 `{source, target}`（2xx 即成功；需 `repo-manage:rw,repo-code:rw`；**待实测**） |
 
 ### 行为说明
 
 - 列表走 `/user/repos`（`/{owner}/-/repos` 会按 owner 拉取他人/组织仓库）。
-- **scope 不足回 401**（`{"detail":"…Not enough scope. Required permissions: …","status":401}`）
+ - **scope 不足回 401**（`{"detail":"…Not enough scope. Required permissions: …","status":401}`）
   而非 403；删除需 `repo-delete:rw`。
+- **迁移**：`POST /{owner}/{repo}/-/transfer`，body `{"source":"<owner>/<repo>","target":"<目标归属>"}`，
+  需 `repo-manage:rw` 与 `repo-code:rw`；不发送删除专用的 `x-cnb-identity-ticket` 头。
 - **删除受组织管控**：CNB 将「通过 Open API 删除组织下资源」归入危险操作且默认
   关闭，开启页面为 `https://cnb.cool/<组织>/-/settings/groupControl`（多级归属取
   路径首段顶层组织）；未开启时删除必然失败，错误提示会点名该开关。
@@ -211,6 +219,7 @@ GitHub 仓库不支持配置推送镜像（不支持作为镜像载体），但�
 | POST | `/oapi/v1/codeup/organizations/{orgId}/repositories` | 建仓 `{name, path, namespace_id, visibility_level, description}` |
 | PUT | `/oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}` | 更新元数据（**PUT，PATCH 不可用**） |
 | DELETE | `/oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}` | 删除仓库（内部数字 id；2xx 还需响应体 `result == true`） |
+| POST | `/oapi/v1/codeup/organizations/{orgId}/repositories/transfer` | 迁移仓库 `{groupId, repositoryId}`（2xx 且 `success`/`result` 非布尔 `false`；**待实测**） |
 
 ### 行为说明
 
@@ -221,6 +230,9 @@ GitHub 仓库不支持配置推送镜像（不支持作为镜像载体），但�
   **200 + `{"result":false}`**，必须校验 `result == true` 才算成功。
 - **显示路径剥离首段组织名**（组织与内部群组常同名，`jetsung/jetsung/x` 显示为
   `jetsung/x`），数据层保留完整归属路径；详情 / 更新 / 删除均依赖完整路径或内部 id。
+ - **迁移解析内部 id**：先按源组织 + 仓库列表定位 `repositoryId`（未命中零 POST），
+   目标多段归属经目标组织命名空间解析 `groupId`（未命中零 POST），单段目标取目标
+   组织 `id`；响应 2xx 仍校验 `success`/`result`，明确为布尔 `false` 时上抛原因。
 - Codeup 仓库不支持配置推送镜像（不作为镜像载体），但可作为镜像目标；镜像目标
   路径首段用平台条目的「团队前缀」补全。
 - 仓库网页地址由 `httpUrlToRepo` 去 `.git` 推导。
@@ -232,6 +244,7 @@ GitHub 仓库不支持配置推送镜像（不支持作为镜像载体），但�
 | 仓库列表 / 详情 / 更新 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 建仓（个人 / 组织） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅（组织→群组） |
 | 删除仓库 | ✅ | ✅ | ✅（202） | ✅（跟随重定向） | ✅（实测） | ✅（需开关） | ✅（内部 id） |
+| 仓库迁移 | ✅（待实测） | ✅（待实测） | ✅（待实测） | ✅（202，待实测） | ✅（待实测） | ✅（待实测） | ✅（内部 id，待实测） |
 | 推送镜像载体（源仓库） | ✅ | ✅ | ✅ | ❌ | ✅（需网页令牌） | ❌ | ❌ |
 | 作为镜像目标 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅（团队前缀） |
 | 多段归属（子群组） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |

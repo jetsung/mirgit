@@ -316,6 +316,36 @@ impl GitProvider for CnbProvider {
         tracing::info!(owner, name, "已删除 CNB 仓库");
         Ok(())
     }
+
+    /// 迁移仓库：`POST /{owner}/{repo}/-/transfer`，载荷 `{"source": "<owner>/<repo>", "target": "<新归属>"}`。
+    ///
+    /// 依据 CNB OpenAPI「把仓库转移到另一个组织」：需令牌具备 `repo-manage:rw` 与
+    /// `repo-code:rw`。`target` 支持组织路径（多段原样透传）。2xx 视为成功。
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()> {
+        let target = super::validate_transfer_target(owner, new_owner)?;
+        let source = super::encode_repo_path(owner, name);
+        let resp = self
+            .request(reqwest::Method::POST, &format!("/{}/-/transfer", source))
+            .json(&json!({ "source": source, "target": target }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err = super::status_err_with_body(
+                &format!("迁移 CNB 仓库 {owner}/{name}"),
+                resp,
+                &[self.token.as_str()],
+            )
+            .await;
+            return Err(super::scope_hint(
+                err,
+                status,
+                "CNB 迁移仓库需令牌具备 repo-manage:rw 与 repo-code:rw 权限，且目标组织/用户需存在",
+            ));
+        }
+        tracing::info!(owner, name, new_owner = %target, "已迁移 CNB 仓库");
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -429,6 +459,82 @@ mod tests {
         );
         assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
         del.assert_async().await;
+    }
+
+    // 迁移仓库：POST /{owner}/{repo}/-/transfer，载荷 {"source": ..., "target": ...}。
+    #[tokio::test]
+    async fn transfer_repo_sends_source_and_target_body() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/jetsung/demo/-/transfer")
+            .match_header(AUTH_HEADER, "abcdefgh1234")
+            .match_header("Accept", ACCEPT_HEADER)
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "source": "jetsung/demo",
+                "target": "acme",
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        provider
+            .transfer_repo("jetsung", "demo", "acme")
+            .await
+            .expect("2xx 应判为迁移成功");
+        mock.assert_async().await;
+    }
+
+    // 非法目标在 provider 内零请求拒绝（与任务入口双重校验一致）。
+    #[tokio::test]
+    async fn transfer_repo_rejects_invalid_target_without_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/jetsung/demo/-/transfer")
+            .expect(0)
+            .create_async()
+            .await;
+        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        for target in ["", "   ", "jetsung", "JETSUNG", "/acme", "a b"] {
+            assert!(
+                provider
+                    .transfer_repo("jetsung", "demo", target)
+                    .await
+                    .is_err(),
+                "目标 {target:?} 应被拒绝"
+            );
+        }
+        mock.assert_async().await;
+    }
+
+    // 迁移失败：401 scope 不足时透传平台详情 + 点名所需 scope，且不含裸令牌。
+    #[tokio::test]
+    async fn transfer_repo_401_names_scope_and_keeps_platform_text() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/jetsung/demo/-/transfer")
+            .with_status(401)
+            .with_body(
+                "{\"detail\":\"Authentication error: Access denied. Not enough scope. \
+                 Required permissions: repo-manage:rw,repo-code:rw\",\"status\":401}",
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = CnbProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        let text = provider
+            .transfer_repo("jetsung", "demo", "acme")
+            .await
+            .expect_err("401 应上抛")
+            .to_string();
+        assert!(text.contains("HTTP 401"), "{text}");
+        assert!(text.contains("Not enough scope"), "平台原文须透传：{text}");
+        assert!(text.contains("repo-manage:rw"), "应提示所需 scope：{text}");
+        assert!(text.contains("repo-code:rw"), "应提示所需 scope：{text}");
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        mock.assert_async().await;
     }
 
     // 归属解析：path 是完整归属路径（支持多级），owner 字段仅作兜底（对齐 AtomGit 修复）。

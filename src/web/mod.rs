@@ -456,6 +456,40 @@ async fn repo_deleting(State(state): State<SharedState>) -> Response {
     Json(holder.repo_deleting).into_response()
 }
 
+#[derive(serde::Deserialize)]
+struct TransferRepoPayload {
+    owner: String,
+    name: String,
+    new_owner: String,
+}
+
+/// POST /api/transfer-repo：派发仓库迁移任务（与删除互斥）。
+async fn transfer_repo(
+    State(state): State<SharedState>,
+    result: Result<Json<TransferRepoPayload>, JsonRejection>,
+) -> Response {
+    let Json(payload) = match result {
+        Ok(v) => v,
+        Err(e) => return json_error(e),
+    };
+    if let Err(msg) = crate::tasks::try_begin_transfer(&state) {
+        return biz_error(msg);
+    }
+    crate::tasks::spawn_transfer_repo(
+        state.clone(),
+        payload.owner,
+        payload.name,
+        payload.new_owner,
+    );
+    (StatusCode::OK, Json(json!({"ok": true}))).into_response()
+}
+
+/// GET /api/repo-transferring：迁移互斥状态。
+async fn repo_transferring(State(state): State<SharedState>) -> Response {
+    let holder = lock(&state.holder);
+    Json(holder.repo_transferring).into_response()
+}
+
 /// POST /api/list-mirrors：派发镜像列表任务。
 async fn list_mirrors(
     State(state): State<SharedState>,
@@ -770,6 +804,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/update-repo", post(update_repo))
         .route("/api/delete-repo", post(delete_repo))
         .route("/api/repo-deleting", get(repo_deleting))
+        .route("/api/transfer-repo", post(transfer_repo))
+        .route("/api/repo-transferring", get(repo_transferring))
         .route("/api/list-mirrors", post(list_mirrors))
         .route("/api/add-mirror", post(add_mirror))
         .route("/api/remove-mirror", post(remove_mirror))
@@ -830,6 +866,7 @@ pub(crate) mod test_support {
                 repos_cache: std::collections::HashMap::new(),
                 selected_platform_id: None,
                 repo_deleting: false,
+                repo_transferring: false,
                 mirror_applying: false,
             })),
             db,
@@ -1038,5 +1075,75 @@ mod tests {
         assert_eq!(v["enabled"], true);
         assert_eq!(v["source"], "config");
         assert_eq!(v["masked_token"], "****5678");
+    }
+
+    #[tokio::test]
+    async fn transfer_repo_auth_mutex_and_dispatch() {
+        let state = test_state(None, None).await;
+        let app = router(state.clone());
+        let body = r#"{"owner":"alice","name":"demo","new_owner":"acme"}"#;
+
+        // 未认证 → 401。
+        let (status, _, _) = send(
+            &app,
+            json_request("POST", "/api/transfer-repo", None, Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let cookie = login_cookie(&app).await;
+        let (status, _, text) = send(
+            &app,
+            json_request("GET", "/api/repo-transferring", Some(&cookie), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(text, "false");
+
+        // 删除进行中 → 400 中文文案且不置位迁移标志。
+        lock(&state.holder).repo_deleting = true;
+        let (status, _, text) = send(
+            &app,
+            json_request("POST", "/api/transfer-repo", Some(&cookie), Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(text.contains("删除"), "{text}");
+        assert!(!lock(&state.holder).repo_transferring);
+        lock(&state.holder).repo_deleting = false;
+
+        // 迁移进行中 → 重复请求 400 且状态保持 true。
+        lock(&state.holder).repo_transferring = true;
+        let (status, _, text) = send(
+            &app,
+            json_request("POST", "/api/transfer-repo", Some(&cookie), Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(text.contains("迁移"), "{text}");
+        let (_, _, text) = send(
+            &app,
+            json_request("GET", "/api/repo-transferring", Some(&cookie), None),
+        )
+        .await;
+        assert_eq!(text, "true");
+        lock(&state.holder).repo_transferring = false;
+
+        // 正常请求：返回 {"ok":true} 并派发任务（无选中平台 → 任务失败并复位标志）。
+        let mut rx = state.hub.subscribe();
+        let (status, _, text) = send(
+            &app,
+            json_request("POST", "/api/transfer-repo", Some(&cookie), Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["ok"], true);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("任务应推送事件")
+            .expect("事件通道应可用");
+        assert!(event.starts_with("operation-result|"), "{event}");
+        assert!(!lock(&state.holder).repo_transferring, "任务出口应复位标志");
     }
 }

@@ -11,7 +11,9 @@ import type {
   MirrorsLoadedEvent,
   PushMirrorInfo,
   RepoSummary,
+  RepoTransferredEvent,
 } from "./types";
+import { EVENTS } from "./types";
 
 // ----- 后端序列化样例（snake_case，源自 Rust serde 默认行为） -----
 
@@ -69,6 +71,14 @@ const MCP_TOKEN_GENERATED_JSON = `{
   "source": "settings"
 }`;
 
+const REPO_TRANSFERRED_JSON = `{
+  "platform_id": "b7e2c1a0-1111-2222-3333-444455556666",
+  "owner": "alice",
+  "name": "demo",
+  "new_owner": "acme",
+  "new_full_name": "acme/demo"
+}`;
+
 // ----- 断言 -----
 
 describe("契约：commands 序列化样例", () => {
@@ -115,6 +125,52 @@ describe("契约：events 序列化样例", () => {
     const event = JSON.parse(MIRRORS_LOADED_JSON) as MirrorsLoadedEvent;
     expect(event.source).toBe("action");
     expect(event.repo_path).toBe("demo");
+  });
+
+  it("repo-transferred 事件样例解析与事件名常量对齐", () => {
+    const event = JSON.parse(REPO_TRANSFERRED_JSON) as RepoTransferredEvent;
+    expect(event).toEqual({
+      platform_id: "b7e2c1a0-1111-2222-3333-444455556666",
+      owner: "alice",
+      name: "demo",
+      new_owner: "acme",
+      new_full_name: "acme/demo",
+    });
+    expect(EVENTS.repoTransferred).toBe("repo-transferred");
+  });
+
+  it("仓库迁移 API 调用对应端点与请求体", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; method: string; body: unknown }[] = [];
+    globalThis.fetch = (async (
+      input: Parameters<typeof fetch>[0],
+      init?: Parameters<typeof fetch>[1],
+    ) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      } as Response;
+    }) as typeof fetch;
+    try {
+      await api.transferRepo("alice", "demo", "acme");
+      await api.repoTransferring();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(calls).toEqual([
+      {
+        url: "/api/transfer-repo",
+        method: "POST",
+        body: { owner: "alice", name: "demo", new_owner: "acme" },
+      },
+      { url: "/api/repo-transferring", method: "GET", body: null },
+    ]);
   });
 });
 

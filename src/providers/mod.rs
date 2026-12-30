@@ -322,6 +322,31 @@ where
 
 pub use crate::models::mask_token;
 
+/// 校验仓库迁移目标归属，返回裁剪后的目标路径（供各 provider 的 `transfer_repo` 与
+/// 任务入口共用；保证非法目标**零请求**拒绝）。
+///
+/// 规则：去首尾空白后非空；忽略大小写时不得与当前 owner 相同；不得以 `/` 开头/结尾、
+/// 不得含空白字符或空路径段（`//`）。多段路径（`group/sub`）原样放行，交由平台判定。
+pub(crate) fn validate_transfer_target(owner: &str, new_owner: &str) -> anyhow::Result<String> {
+    let target = new_owner.trim();
+    if target.is_empty() {
+        anyhow::bail!("请填写目标用户或组织名");
+    }
+    if target.eq_ignore_ascii_case(owner.trim()) {
+        anyhow::bail!("目标归属与当前归属相同，无需迁移");
+    }
+    if target.starts_with('/') || target.ends_with('/') {
+        anyhow::bail!("目标归属不能以 / 开头或结尾");
+    }
+    if target.chars().any(char::is_whitespace) {
+        anyhow::bail!("目标归属不能包含空白字符");
+    }
+    if target.split('/').any(str::is_empty) {
+        anyhow::bail!("目标归属不能包含空路径段");
+    }
+    Ok(target.to_string())
+}
+
 /// 可跨线程派发的 provider 对象。
 pub type BoxedProvider = Box<dyn GitProvider + Send + Sync>;
 
@@ -357,6 +382,11 @@ pub trait GitProvider: Send + Sync {
     /// 删除仓库（不可逆）。必选而非默认拒绝：删除是仓库管理的基本操作，
     /// 每个平台都必须各自表态（端点形态见各 provider 实现与本模块 [`encode_repo_path`]）。
     async fn delete_repo(&self, owner: &str, name: &str) -> anyhow::Result<()>;
+
+    /// 迁移仓库归属（不可逆）。把 `owner/name` 仓库转移到目标用户/组织 `new_owner`
+    /// （可能是多段归属路径，如 GitLab 子群组、Codeup 组织/代码组）。
+    /// 必选而非默认拒绝：每个平台都必须各自实现其转移端点与载荷（见各 provider）。
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()>;
 
     /// 列出仓库的推送镜像。不支持推送镜像的平台返回错误。
     async fn list_push_mirrors(
@@ -675,6 +705,45 @@ mod tests {
     }
 
     #[test]
+    fn validate_transfer_target_accepts_normal_and_multi_segment() {
+        assert_eq!(
+            validate_transfer_target("alice", "acme").expect("常规目标应放行"),
+            "acme"
+        );
+        // 前后空白被裁剪；多段归属路径原样放行。
+        assert_eq!(
+            validate_transfer_target("alice", "  group/sub  ").expect("多段目标应放行"),
+            "group/sub"
+        );
+        // 非 ASCII 目标放行（按平台语义处理）。
+        assert_eq!(
+            validate_transfer_target("alice", "团队").expect("非 ASCII 目标应放行"),
+            "团队"
+        );
+    }
+
+    #[test]
+    fn validate_transfer_target_rejects_invalid_targets() {
+        // 空目标与纯空白：提示补填。
+        assert!(validate_transfer_target("alice", "").is_err());
+        assert!(validate_transfer_target("alice", "   ").is_err());
+
+        // 与当前归属相同（忽略大小写）。
+        assert!(validate_transfer_target("alice", "alice").is_err());
+        assert!(validate_transfer_target("alice", "ALICE").is_err());
+        assert!(validate_transfer_target("alice", " alice ").is_err());
+
+        // 首尾斜杠与空路径段。
+        assert!(validate_transfer_target("alice", "/acme").is_err());
+        assert!(validate_transfer_target("alice", "acme/").is_err());
+        assert!(validate_transfer_target("alice", "group//sub").is_err());
+
+        // 含空白字符（含制表符）。
+        assert!(validate_transfer_target("alice", "a cme").is_err());
+        assert!(validate_transfer_target("alice", "ac\tme").is_err());
+    }
+
+    #[test]
     fn encode_repo_path_keeps_normal_names_and_escapes_segments() {
         // 常规名称逐字符保留（与既有请求形态一致）。
         assert_eq!(
@@ -748,6 +817,25 @@ mod tests {
             PlatformType::GitLab,
         );
         let _provider = for_entry(&entry).expect("GitLab 应映射到 GitLabProvider");
+    }
+
+    // 迁移能力随 GitProvider 全平台可达：工厂能为每个已定义平台构造出实现 transfer_repo 的 provider。
+    #[test]
+    fn for_entry_maps_every_platform_to_transfer_capable_provider() {
+        for platform_type in PlatformType::ALL {
+            let entry = PlatformEntry::new(
+                "p",
+                "alice",
+                "https://api.example.com",
+                "https://api.example.com",
+                "abcdefgh1234",
+                platform_type,
+            );
+            let provider = for_entry(&entry).expect("工厂应支持该平台");
+            // trait 方法在对象上可调用（编译期已保证签名一致）；此处确认对象可用。
+            assert!(!entry.base_url.is_empty());
+            let _ = provider;
+        }
     }
 
     #[test]

@@ -276,7 +276,7 @@
 2. **`src/logic.rs`**：`platform_url_preset()` 加该平台的访问地址/API 基址预设与 `fixed` 标志
    （SaaS 固定地址 `fixed=true` 只读；自建服务给默认地址 `fixed=false` 可改；前端添加平台经
    `GET /api/official-urls/{platform_type}` 读取）。
-3. **`src/providers/<platform>.rs`** 新文件，实现 `GitProvider` 六方法：
+3. **`src/providers/<platform>.rs`** 新文件，实现 `GitProvider` 全部方法（含必选的 `delete_repo` 与 `transfer_repo`）：
    - `fetch_repos`：分页拉取直到空页；**只返回当前令牌用户拥有的仓库**（owner 来自配置用户名
      或令牌，不得拉取他人/官方组织的仓库）；**只保留 admin 权限仓库**
      （Gitea/GitHub 为 `permissions.admin`，AtomGit 为单数 `permission.admin`，GitLab 服务端
@@ -295,6 +295,16 @@
      非成功一律 `status_err_with_body(..., resp, &[token])` 透传平台原文，
      再经 `scope_hint` 在 **401/403** 追加所需权限说明（拼成单条消息）；
      **CNB 必须额外 `.header("x-cnb-identity-ticket", "")`**（空值也发，缺头即无法删除）；
+   - `transfer_repo`：**必选、无默认拒绝**，开头调用 `providers::validate_transfer_target(owner, new_owner)`
+     （`trim` 非空、不得与当前 owner 相同忽略大小写、不得含空白/空路径段/首尾 `/`，返回裁剪后目标）
+     保证非法目标零请求；Gitea/Forgejo/GitHub/AtomGit `POST {api_root}/repos/{owner}/{repo}/transfer`
+     `{new_owner}`，GitLab `PUT {api_root}/projects/{encoded path}/transfer` `{namespace}`，
+     CNB `POST {owner}/{repo}/-/transfer` `{source, target}`（**不发送删除专用 identity ticket 头**），
+     Codeup 先解析源组织/源仓库内部 id（未命中零 POST）与目标组织/群组 id（多段目标经目标组织
+     namespace 查询、未命中零 POST）再 `POST .../repositories/transfer` `{groupId, repositoryId}`；
+     非成功一律 `status_err_with_body` 透传平台原文并经 `scope_hint` 在 **401/403** 追加权限提示
+     （CNB `repo-manage:rw,repo-code:rw`、GitLab `api` scope + Owner、GitHub admin 权限等）；
+     GitHub 须跟随 307 重定向；Codeup 2xx 还须校验 `success`/`result` 为布尔 `false` 时上抛；
    - **鉴权头格式随平台**（见下表）；所有请求经 `providers::ApiClient`（包装 `reqwest::Client`，
      每个请求注入 `RequestBuilder::timeout` **总超时**——`ClientBuilder::timeout` 只是
      connect/read/write 空闲超时，服务端持续慢速吐数据时永不触发，不是总超时）；
@@ -314,6 +324,8 @@
      追加的 scope 提示存在、且**不含裸令牌**）；Codeup 另需「解析不到目标 → `expect(0)` 零 DELETE」
      与「200 + `result:false` → 上抛」两例；**CNB 三条用例（204 带头 / 401 `detail` / 403 票据文案）
      即使组织管控默认关闭、删除当前会被拒也保留**，锁定请求形态；
+   - `transfer_repo`：成功（断言方法/路径/鉴权头/请求体；GitHub 307 跟随）、错误透传 + 权限提示 + 不含裸令牌、
+     非法/同目标零请求；Codeup 另需群组未命中零 POST、`result:false`/`success:false` 上抛；
    - **不支持推送镜像的平台**（GitHub/CNB/Codeup，指**作为镜像载体**；不影响它们当其他平台的镜像目标）：
      `list/add/delete_push_mirror`
      三条都返回「不支持推送镜像」且 `expect(0)` 无任何请求发出；
@@ -342,14 +354,14 @@
 > 响应的 `owner` 字段仅作兜底——AtomGit/CNB 上它可能是创建者，仓库转移后不更新；
 > GitLab/Codeup 本就从归属路径推导，无需改动。仓库转移后刷新列表即跟随新归属。
 
-| 平台 | 类型值 | 鉴权头 | API 根（官方） | 建仓端点 | 删除端点 | 备注 |
-| --- | --- | --- | --- | --- | --- | --- |
-| Gitea/Forgejo | `gitea`/`forgejo` | `Authorization: token <t>` | 用户配置（如 `…/api/v1`） | `/api/v1/user/repos` 或 `/api/v1/orgs/{o}/repos` | `DELETE /api/v1/repos/{owner}/{repo}`（204；**端点形态推导，未实测**） | 同一实现；**推送镜像创建必带 `interval`（本项目恒发 `"0"` = 不进周期队列）+ `sync_on_commit` 恒真，勿再透传 AtomGit 的 `force` 概念**（漏 `interval` 必 400，两者皆假会得到永不推送的镜像） |
-| GitHub | `github` | `Authorization: token <t>` + `Accept: application/vnd.github.v3+json` | `https://api.github.com` | `/user/repos` 或 `/orgs/{o}/repos` | `DELETE /repos/{owner}/{repo}`（需 `delete_repo` scope；改名后回 307 须跟随；**未实测**） | GHE 补 `/api/v3` |
-| AtomGit | `atomgit` | `Authorization: Bearer <t>` | `https://api.atomgit.com/api/v5` | `/api/v5/user/repos` 或 `/api/v5/orgs/{o}/repos` | `DELETE /api/v5/repos/{owner}/{repo}`（**已实测有效**） | 建仓载荷 `public` 为数字；**更新载荷 `name` 必填、`private` 布尔、主页为 `homepage`**；推送镜像列表 `GET /repos/{o}/{r}/push_remote_mirrors`（**创建/删除走 `web-api/api/v2` + 网页令牌**，网页令牌**只能由用户从 F12 复制填入**，provider 内不留 OAuth 授权/换令牌代码；镜像 URL 为 base64 的带凭据目标地址）；**网页端内部 API 的项目寻址必须用数字 id**（`/api/v2/projects/{id}/…`，载荷 `project_id` 也是数字，id 取 `GET /repos/{o}/{r}` 的 `id`）——路径形式 `{owner}%2F{repo}` 在仓库名含点（如 `.github`）时会被 CloudWAF 拦成 **418 teapot**；**`name` 是显示名（如 `FlowAnvil`）、`path` 才是 API 寻址段（如 `.github`）：所有按仓库寻址的端点（详情/更新/删除/推送镜像）与网页地址一律用 `path`（缺失回退 `name`），`RepoSummary.name`/`RepoDetails.name` 也存 `path`**（用显示名会 404）；**更新载荷的 `name` 字段是显示名**，provider 先 GET 详情取回显示名再 PATCH，避免把显示名改成路径段；**归属一律取 `namespace.path`（`full_name` 首段），`owner.login` 是创建者——仓库转移到其他用户/组织后它不变，不得用于寻址或镜像目标初值**（用创建者路径可能命中同名的旧项目）；旧缓存启动时按 `full_name` 归一化 owner、按 `path` 归一化 name，刷新后写回 |
-| CNB | `cnb` | `Authorization: <t>`（无前缀）+ `Accept: application/vnd.cnb.api+json` | `https://api.cnb.cool` | `/{owner}/-/repos` | `DELETE /{owner}/{repo}`（**无 `/-/`**；**必带 `x-cnb-identity-ticket`，空值也要发**；scope 不足回 **401** `detail` 而非 403；需 `repo-delete:rw`；**删除受组织「危险操作 → 允许通过 Open API 删除组织下资源」管控，默认关闭**，开关页见 `group_control_url`；实现按官方 curl 形态保留，开启后即生效） | 列表 `/{owner}/-/repos` |
-| Codeup | `codeup` | `x-yunxiao-token: <t>` + `Referer`/`Origin: https://codeup.aliyun.com` | `https://openapi-rdc.aliyuncs.com` | `/oapi/v1/codeup/organizations/{orgId}/repositories` | `DELETE /oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}`（**内部 id**；2xx 还要 `result==true`；**未实测**） | 三步：组织→群组→建仓（**多段 owner 未命中群组即报错**，不带空 `namespace_id`）；**更新用 PUT** `/repositories/{repoId}`（PATCH 404）；仓库列表为直接数组；**不能作为推送镜像的载体**（其仓库无镜像配置能力，provider 三条镜像操作直接拒绝），但**可作为其他平台仓库的镜像目标**；镜像路径首段用平台条目的「团队前缀」补全 |
-| GitLab | `gitlab` | `PRIVATE-TOKEN: <t>` | `https://gitlab.com/api/v4` | `/api/v4/projects`（owner≠用户名时经 `/namespaces?search=` 取 namespace_id） | `DELETE /api/v4/projects/{url-encoded path}`（**202 即成功**，进回收站；需 `api` scope + Owner；**未实测**） | 列表用 `min_access_level=40` 服务端过滤；路径参数 `/` 编码 `%2F`；**令牌需 `api` scope**（只读 scope 会导致写操作 403） |
+| 平台 | 类型值 | 鉴权头 | API 根（官方） | 建仓端点 | 删除端点 | 迁移端点 | 备注 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Gitea/Forgejo | `gitea`/`forgejo` | `Authorization: token <t>` | 用户配置（如 `…/api/v1`） | `/api/v1/user/repos` 或 `/api/v1/orgs/{o}/repos` | `DELETE /api/v1/repos/{owner}/{repo}`（204；**端点形态推导，未实测**） | `POST /api/v1/repos/{owner}/{repo}/transfer` `{new_owner}`（2xx；**未实测**） | 同一实现；**推送镜像创建必带 `interval`（本项目恒发 `"0"` = 不进周期队列）+ `sync_on_commit` 恒真，勿再透传 AtomGit 的 `force` 概念**（漏 `interval` 必 400，两者皆假会得到永不推送的镜像） |
+| GitHub | `github` | `Authorization: token <t>` + `Accept: application/vnd.github.v3+json` | `https://api.github.com` | `/user/repos` 或 `/orgs/{o}/repos` | `DELETE /repos/{owner}/{repo}`（需 `delete_repo` scope；改名后回 307 须跟随；**未实测**） | `POST /repos/{owner}/{repo}/transfer` `{new_owner}`（202 受理；跟随 307；需 admin 权限；**迁移到个人账号需对方接受**；**未实测**） | GHE 补 `/api/v3` |
+| AtomGit | `atomgit` | `Authorization: Bearer <t>` | `https://api.atomgit.com/api/v5` | `/api/v5/user/repos` 或 `/api/v5/orgs/{o}/repos` | `DELETE /api/v5/repos/{owner}/{repo}`（**已实测有效**） | `POST /api/v5/repos/{owner}/{path}/transfer` `{new_owner}`（2xx；**未实测**） | 建仓载荷 `public` 为数字；**更新载荷 `name` 必填、`private` 布尔、主页为 `homepage`**；推送镜像列表 `GET /repos/{o}/{r}/push_remote_mirrors`（**创建/删除走 `web-api/api/v2` + 网页令牌**，网页令牌**只能由用户从 F12 复制填入**，provider 内不留 OAuth 授权/换令牌代码；镜像 URL 为 base64 的带凭据目标地址）；**网页端内部 API 的项目寻址必须用数字 id**（`/api/v2/projects/{id}/…`，载荷 `project_id` 也是数字，id 取 `GET /repos/{o}/{r}` 的 `id`）——路径形式 `{owner}%2F{repo}` 在仓库名含点（如 `.github`）时会被 CloudWAF 拦成 **418 teapot**；**`name` 是显示名（如 `FlowAnvil`）、`path` 才是 API 寻址段（如 `.github`）：所有按仓库寻址的端点（详情/更新/删除/推送镜像）与网页地址一律用 `path`（缺失回退 `name`），`RepoSummary.name`/`RepoDetails.name` 也存 `path`**（用显示名会 404）；**更新载荷的 `name` 字段是显示名**，provider 先 GET 详情取回显示名再 PATCH，避免把显示名改成路径段；**归属一律取 `namespace.path`（`full_name` 首段），`owner.login` 是创建者——仓库转移到其他用户/组织后它不变，不得用于寻址或镜像目标初值**（用创建者路径可能命中同名的旧项目）；旧缓存启动时按 `full_name` 归一化 owner、按 `path` 归一化 name，刷新后写回 |
+| CNB | `cnb` | `Authorization: <t>`（无前缀）+ `Accept: application/vnd.cnb.api+json` | `https://api.cnb.cool` | `/{owner}/-/repos` | `DELETE /{owner}/{repo}`（**无 `/-/`**；**必带 `x-cnb-identity-ticket`，空值也要发**；scope 不足回 **401** `detail` 而非 403；需 `repo-delete:rw`；**删除受组织「危险操作 → 允许通过 Open API 删除组织下资源」管控，默认关闭**，开关页见 `group_control_url`；实现按官方 curl 形态保留，开启后即生效） | `POST /{owner}/{repo}/-/transfer` `{source, target}`（**不发送 identity ticket**；需 `repo-manage:rw` + `repo-code:rw`；**未实测**） | 列表 `/{owner}/-/repos` |
+| Codeup | `codeup` | `x-yunxiao-token: <t>` + `Referer`/`Origin: https://codeup.aliyun.com` | `https://openapi-rdc.aliyuncs.com` | `/oapi/v1/codeup/organizations/{orgId}/repositories` | `DELETE /oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}`（**内部 id**；2xx 还要 `result==true`；**未实测**） | `POST /oapi/v1/codeup/organizations/{orgId}/repositories/transfer` `{groupId, repositoryId}`（先解析内部 id，未命中零 POST；2xx 还要 `success`/`result` 非布尔 false；**未实测**） | 三步：组织→群组→建仓（**多段 owner 未命中群组即报错**，不带空 `namespace_id`）；**更新用 PUT** `/repositories/{repoId}`（PATCH 404）；仓库列表为直接数组；**不能作为推送镜像的载体**（其仓库无镜像配置能力，provider 三条镜像操作直接拒绝），但**可作为其他平台仓库的镜像目标**；镜像路径首段用平台条目的「团队前缀」补全 |
+| GitLab | `gitlab` | `PRIVATE-TOKEN: <t>` | `https://gitlab.com/api/v4` | `/api/v4/projects`（owner≠用户名时经 `/namespaces?search=` 取 namespace_id） | `DELETE /api/v4/projects/{url-encoded path}`（**202 即成功**，进回收站；需 `api` scope + Owner；**未实测**） | `PUT /api/v4/projects/{url-encoded path}/transfer` `{namespace}`（多段路径原样放 body；需 `api` scope + Owner；**未实测**） | 列表用 `min_access_level=40` 服务端过滤；路径参数 `/` 编码 `%2F`；**令牌需 `api` scope**（只读 scope 会导致写操作 403） |
 
 ## 未实现 / 待验证清单
 
@@ -360,6 +372,10 @@
   403 时错误信息已附带提示，用户需重新生成对应权限的令牌。
   **CNB 的 scope 不足回 401 而非 403**（`{"detail":"…Not enough scope. Required permissions: repository:rw","status":401}`），
   删除还需 `repo-delete:rw`；`scope_hint` 已同时认 401/403。
+- **仓库迁移端点均未实测**（按官方文档推导，单测锁定请求形态）：
+  CNB 迁移需 `repo-manage:rw`、`repo-code:rw`；GitLab 需 `api` scope 且通常 Owner；
+  GitHub 迁移到个人账号需对方接受（202 仅表示受理）；Codeup 迁移解析内部 id、目标代码组需存在。
+  首次使用请以一次性测试仓库验证，失败时透传平台原文。
 - **删除端点仅 AtomGit 实测**（真实删除成功，返回 2xx）：GitHub/GitLab/Gitea/Forgejo/Codeup
   形态为文档推导。**CNB 的删除路径已按官方 curl 实现，但实测仍被拒——根因是组织「危险操作 →
   允许通过 Open API 删除组织下资源」默认关闭**（不是代码、也不是令牌问题）：
@@ -371,7 +387,7 @@
   `docker/CN.Dockerfile`；端到端浏览器实测（登录 → 平台 → 仓库 → 镜像 + SSE）由用户执行。
 - **验证红线（事故教训）**：**不得**在用户真实桌面/浏览器会话中模拟点击来做「端到端验证」——
   应用加载的是真实令牌，误点删除即真实销毁远端仓库且不可恢复。验证一律以
-  `cargo test` + `cargo clippy --all-targets`（后端 mockito 断言）与前端 `astro check` + `vitest`
+  `cargo test` + `cargo clippy --all-targets`（后端 mockito 断言）与前端 `tsc --noEmit --runExternalCode`（`npm run typecheck`）+ `vitest`
   + `npm run build` 为准，浏览器操作交给用户自测。
 - **MCP 端到端**：协议握手、认证/Origin 校验、工具/资源分发与令牌管理端点由
   `src/mcp/*` 与 `src/web/mod.rs` 的 Router 单测（`tower::ServiceExt::oneshot` + mockito）

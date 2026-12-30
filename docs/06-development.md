@@ -14,7 +14,7 @@
 | `just frontend-install` | 安装前端依赖（`npm --prefix frontend ci`） |
 | `just frontend-build` | 构建前端产物到 `frontend/dist` |
 | `just build` | 发布构建（前端产物 + `cargo build --release`） |
-| `just check` | 提交门禁：fmt + clippy `-D warnings` + `cargo test` + vitest + astro check |
+| `just check` | 提交门禁：fmt + clippy `-D warnings` + `cargo test` + vitest + 类型检查（`tsc --noEmit --runExternalCode`） |
 | `just frontend-check` | 前端生产构建（`astro build`） |
 | `just docker-build` / `docker-up` / `docker-down` | Docker 构建与 compose 启停 |
 | `just docs-build` / `docs-serve` | 构建 / 本地预览文档站点（zensical） |
@@ -35,7 +35,7 @@
 ## 测试与检查
 
 ```bash
-just check          # 后端 fmt / clippy(-D warnings) / cargo test + 前端 vitest / astro check
+just check          # 后端 fmt / clippy(-D warnings) / cargo test + 前端 vitest / 类型检查
 cargo test          # 仅后端（mockito 模拟各平台 HTTP；无需真实令牌）
 npm --prefix frontend run test     # 仅前端 vitest（纯函数与契约测试）
 npm --prefix frontend run build    # astro build 产物验证
@@ -64,7 +64,7 @@ MIRGIT_TEST_CACHE_URL='redis://127.0.0.1:6379/0' \
 
 `.github/workflows/` 提供七条流水线：
 
-- `ci.yml`：`main`/`dev*` 推送与 PR——前端（`npm ci`、`astro check`、`vitest`、
+- `ci.yml`：`main`/`dev*` 推送与 PR——前端（`npm ci`、`npm run typecheck`、`vitest`、
   `astro build`）与 Rust（`cargo fmt --check`、`clippy --all-targets -- -D warnings`、
   `cargo test`）并行校验。
 - `docker-dev.yml`：`dev*` 分支相关路径变更——构建 amd64/arm64 镜像并推送

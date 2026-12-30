@@ -12,25 +12,32 @@ categories = ["command-line-utilities", "web-programming"]
 [dependencies]
 anyhow = "1.0.105"
 argon2 = "0.6"
-async-stream = "0.3"
-async-trait = "0.1.92"
-axum = { version = "0.8", features = ["macros"] }
-base64 = "0.23"
-redis = { version = "1.8.3", default-features = false, features = ["tokio-comp", "connection-manager", "tokio-rustls-comp"] }
-reqwest = { version = "0.13.5", features = ["json", "form"] }
-rust-embed = { version = "8", features = ["mime-guess"] }
+async-stream = "0.3.6"
+async-trait = "0.1.95"
+axum = { version = "0.8.9", features = ["macros"] }
+base64 = "0.23.1"
+redis = { version = "1.8.6", default-features = false, features = ["tokio-comp", "connection-manager", "tokio-rustls-comp"] }
+reqwest = { version = "0.13.6", features = ["json", "form"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "mysql", "chrono"] }
-thiserror = "2.0.21"
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
-tokio-stream = "0.1"
-toml = "1"
-tower = "0.5"
-tower-sessions = "0.15"
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "mysql", "chrono"] }
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio-stream = "0.1.19"
+toml = "1.2.3"
+tower = "0.5.3"
+tower-sessions = "0.15.0"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
-uuid = { version = "1.29.3", features = ["v4"] }
+uuid = { version = "1.30.0", features = ["v4"] }
 
 [dev-dependencies]
 mockito = "1.7.2"
+
+[lints.clippy]
+# 项目核心约束「强类型、零 unwrap」的机器强制：生产代码禁止 unwrap/expect/panic!，
+# 测试代码经 clippy.toml 的 allow-*-in-tests 放行。
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

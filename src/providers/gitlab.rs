@@ -410,6 +410,42 @@ impl GitProvider for GitLabProvider {
         Ok(())
     }
 
+    /// 迁移项目：`PUT /projects/{id}/transfer`，载荷 `{"namespace": "<目标路径>"}`。
+    ///
+    /// `{id}` 复用 `%2F` 编码的归属路径；`namespace` 直接传目标用户/群组路径字符串
+    /// （官方支持路径或数字 id，多段子群组路径原样透传）。2xx 视为成功。
+    /// 403 常见原因是令牌缺 `api` scope，或当前用户对项目/目标命名空间无足够权限。
+    async fn transfer_repo(&self, owner: &str, name: &str, new_owner: &str) -> anyhow::Result<()> {
+        let target = super::validate_transfer_target(owner, new_owner)?;
+        let resp = self
+            .client
+            .put(format!(
+                "{}/projects/{}/transfer",
+                self.api_root,
+                project_path_id(owner, name)
+            ))
+            .header(AUTH_HEADER, self.token.clone())
+            .json(&json!({ "namespace": target }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err = super::status_err_with_body(
+                &format!("迁移 GitLab 仓库 {owner}/{name}"),
+                resp,
+                &[self.token.as_str()],
+            )
+            .await;
+            return Err(super::scope_hint(
+                err,
+                status,
+                "GitLab 迁移仓库需令牌具备 api 权限，且当前用户对项目与目标命名空间均有足够权限（通常为 Owner）",
+            ));
+        }
+        tracing::info!(owner, name, new_owner = %target, "已迁移 GitLab 仓库");
+        Ok(())
+    }
+
     async fn list_push_mirrors(
         &self,
         owner: &str,
@@ -822,6 +858,77 @@ mod tests {
         assert!(text.contains("Owner"), "应提示需 Owner 角色：{text}");
         assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
         del.assert_async().await;
+    }
+
+    // 迁移项目：PUT /projects/{id}/transfer，载荷 {"namespace": ...}；多段目标路径原样透传。
+    #[tokio::test]
+    async fn transfer_repo_encodes_project_path_and_namespace_body() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("PUT", "/api/v4/projects/grp%2Fsub%2Fdemo/transfer")
+            .match_header(AUTH_HEADER, "abcdefgh1234")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "namespace": "group2/sub2",
+            })))
+            .with_status(201)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"name":"demo","path_with_namespace":"group2/sub2/demo"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        provider
+            .transfer_repo("grp/sub", "demo", "group2/sub2")
+            .await
+            .expect("2xx 应判为迁移成功");
+        mock.assert_async().await;
+    }
+
+    // 非法目标在 provider 内零请求拒绝（与任务入口双重校验一致）。
+    #[tokio::test]
+    async fn transfer_repo_rejects_invalid_target_without_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("PUT", "/api/v4/projects/alice%2Fdemo/transfer")
+            .expect(0)
+            .create_async()
+            .await;
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        for target in ["", "   ", "alice", "ALICE", "/grp", "a b"] {
+            assert!(
+                provider
+                    .transfer_repo("alice", "demo", target)
+                    .await
+                    .is_err(),
+                "目标 {target:?} 应被拒绝"
+            );
+        }
+        mock.assert_async().await;
+    }
+
+    // 迁移失败：透传平台原文 + 追加 api 权限提示，且不含裸令牌。
+    #[tokio::test]
+    async fn transfer_repo_reports_platform_reason_and_masks_token() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("PUT", "/api/v4/projects/alice%2Fdemo/transfer")
+            .with_status(403)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"message":"403 Forbidden"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let provider = GitLabProvider::new(&server.url(), "abcdefgh1234", "jetsung");
+        let text = provider
+            .transfer_repo("alice", "demo", "acme")
+            .await
+            .expect_err("403 应上抛")
+            .to_string();
+        assert!(text.contains("迁移 GitLab 仓库 alice/demo"), "{text}");
+        assert!(text.contains("HTTP 403"), "{text}");
+        assert!(text.contains("api 权限"), "应提示令牌 scope：{text}");
+        assert!(!text.contains("abcdefgh1234"), "不得泄露裸令牌：{text}");
+        mock.assert_async().await;
     }
 
     // 建仓失败须透传 GitLab 响应体原文（如缺 api scope / 项目数上限）并追加权限提示。
