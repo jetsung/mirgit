@@ -27,6 +27,7 @@ use crate::commands::AppStateHolder;
 use crate::db::DbPool;
 use crate::events;
 use crate::models::{PlatformType, RepoSummary};
+use crate::tasks;
 
 /// 嵌入的前端构建产物（`just frontend-build` / `pnpm -C frontend build` 生成）。
 #[derive(RustEmbed)]
@@ -150,59 +151,20 @@ async fn save_platform(
         Ok(v) => v,
         Err(e) => return json_error(e),
     };
-    let (entry, all_platforms) = {
-        let mut holder = lock(&state.holder);
-        let existing = draft
-            .id
-            .as_deref()
-            .and_then(|id| holder.config.platforms.iter().find(|p| p.id == id).cloned());
-        if holder
-            .config
-            .is_name_taken(draft.name.trim(), draft.id.as_deref())
-        {
-            return biz_error(format!("平台名称「{}」已存在", draft.name.trim()));
-        }
-        let entry = match crate::commands::build_platform(existing.as_ref(), &draft) {
-            Ok(e) => e,
-            Err(msg) => return biz_error(msg),
-        };
-        if existing.is_some() {
-            if let Some(slot) = holder
-                .config
-                .platforms
-                .iter_mut()
-                .find(|p| p.id == entry.id)
-            {
-                *slot = entry.clone();
-            } else {
-                holder.config.platforms.push(entry.clone());
-            }
-        } else {
-            holder.config.platforms.push(entry.clone());
-        }
-        (entry, holder.config.platforms.clone())
+    let entry = match tasks::execute_save_platform(&state, &draft).await {
+        Ok(e) => e,
+        Err(msg) => return biz_error(msg),
     };
-    if let Err(e) = crate::db::platforms::save_all(&state.db, &all_platforms).await {
-        return biz_error(format!("保存平台失败：{e:#}"));
-    }
     Json(commands_view::platform_view(&entry)).into_response()
 }
 
-/// DELETE /api/platforms/:id：删除平台并清理关联。
+/// DELETE /api/platforms/:id：删除平台并清理关联（与 MCP `delete_platform` 共享执行函数）。
 async fn delete_platform(
     State(state): State<SharedState>,
     axum::extract::Path(platform_id): axum::extract::Path<String>,
 ) -> Response {
-    let remaining = {
-        let mut holder = lock(&state.holder);
-        if !holder.config.remove_platform(&platform_id) {
-            return biz_error("平台不存在或已删除");
-        }
-        holder.config.platforms.clone()
-    };
-    let _ = state.cache.delete(&platform_id).await;
-    if let Err(e) = crate::db::platforms::save_all(&state.db, &remaining).await {
-        return biz_error(format!("保存配置失败：{e:#}"));
+    if let Err(msg) = tasks::execute_delete_platform(&state, &platform_id).await {
+        return biz_error(msg);
     }
     (StatusCode::OK, Json(json!({"ok": true}))).into_response()
 }

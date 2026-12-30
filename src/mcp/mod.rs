@@ -480,7 +480,7 @@ mod tests {
         let (status, _, text) = send(&app, post(&body, Some(&auth))).await;
         assert_eq!(status, StatusCode::OK);
         let value: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 15);
 
         let body = rpc(
             json!(2),

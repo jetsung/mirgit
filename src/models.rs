@@ -357,13 +357,6 @@ impl AppConfig {
             .iter()
             .any(|p| p.name == name && Some(p.id.as_str()) != exclude_id)
     }
-
-    /// 移除平台，返回是否发生变更。
-    pub fn remove_platform(&mut self, platform_id: &str) -> bool {
-        let before = self.platforms.len();
-        self.platforms.retain(|p| p.id != platform_id);
-        self.platforms.len() != before
-    }
 }
 
 #[cfg(test)]
@@ -697,22 +690,5 @@ mod tests {
             "编辑时排除自身不应报重名"
         );
         assert!(!cfg.is_name_taken("B", None));
-    }
-
-    #[test]
-    fn remove_platform_removes_and_reports() {
-        let mut cfg = AppConfig::default();
-        cfg.platforms.push(PlatformEntry::new(
-            "src",
-            "u",
-            "https://s/api/v1",
-            "https://s",
-            "t",
-            PlatformType::Gitea,
-        ));
-        let id = cfg.platforms[0].id.clone();
-        assert!(cfg.remove_platform(&id));
-        assert!(cfg.platforms.is_empty());
-        assert!(!cfg.remove_platform(&id), "重复删除应返回 false");
     }
 }

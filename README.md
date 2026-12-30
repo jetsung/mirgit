@@ -25,7 +25,7 @@ GitLab / GitHub / AtomGit / CNB / 云效 Codeup）上的仓库。单二进制部
 - **Web 服务形态**：REST API + SSE 事件推送；argon2 口令哈希 + 会话认证，
   首次启动设置管理员口令。
 - **MCP 服务**：根路径 `POST /mcp` 提供无状态 Streamable HTTP（JSON-RPC 2.0）端点，
-  供 AI 客户端以 12 个工具（只读查询、仓库更新/创建/删除/迁移、镜像管理、全局设置）与 5 个只读资源
+  供 AI 客户端以 13 个工具（只读查询、平台/仓库更新、仓库创建/删除/迁移、镜像管理、全局设置）与 5 个只读资源
   管理仓库；访问令牌在设置页生成，以 `Authorization: Bearer <token>` 认证（同一令牌可用于
   `/mcp` 与 REST API），与 Web 端共享限流退避、互斥、缓存与脱敏规则。
 - **Agent Skill**：提供 [skills/mirgit/SKILL.md](skills/mirgit/SKILL.md)，让支持 Agent Skills 的
@@ -261,9 +261,11 @@ MirGit 在根路径 `POST /mcp` 提供 MCP（Model Context Protocol）无状态 
 }
 ```
 
-工具清单（12 个）：`list_platforms`、`list_repos`、`get_repo_details`、`get_settings`、
+工具清单（13 个）：`list_platforms`、`list_repos`、`get_repo_details`、`get_settings`、
 `update_repo`、`create_repo`、`delete_repo`（需显式 `confirm: true`）、`transfer_repo`
-（需显式 `confirm: true`）、`list_mirrors`、`add_mirror`、`remove_mirror`、`update_settings`；只读资源：`mirgit://platforms`、
+（需显式 `confirm: true`）、`list_mirrors`、`add_mirror`、`remove_mirror`、`update_settings`、
+`update_platform`（部分更新平台信息，含 `token` / `web_token`，令牌留空沿用原值，返回脱敏视图）；
+只读资源：`mirgit://platforms`、
 `mirgit://settings` 及模板 `mirgit://repos/{platform_id}`、
 `mirgit://repo/{platform_id}/{owner}/{name}`、`mirgit://mirrors/{platform_id}/{owner}/{repo}`。
 完整协议、参数与错误码见 [REST API](docs/05-api.md) 与
@@ -290,7 +292,7 @@ src/
 │   ├── mod.rs       # axum handler：Origin/Bearer 校验、JSON-RPC 2.0 分发、GET/DELETE 405
 │   ├── protocol.rs  # JSON-RPC 信封、错误码、协议版本协商、initialize/ping
 │   ├── token.rs     # 访问令牌解析（数据库设置）、生成、脱敏、常量时间比较
-│   ├── tools.rs     # 12 个工具的 schema/注解与调用分发（复用 tasks::execute_*）
+│   ├── tools.rs     # 13 个工具的 schema/注解与调用分发（复用 tasks::execute_*）
 │   └── resources.rs # 只读资源与模板（本地缓存，不发起网络）
 └── providers/       # 各平台 REST API 实现
     ├── mod.rs       # GitProvider 统一 trait 与 provider 工厂

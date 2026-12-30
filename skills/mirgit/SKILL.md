@@ -81,6 +81,9 @@ explicitly does not change the web UI selection.
 | `add_mirror` | `platform_id?`, `owner`, `repo_path`, `target_platform_id`, `target_path` | Add a push mirror |
 | `remove_mirror` | `platform_id?`, `owner`, `repo_path`, `mirror_ref` | Remove a push mirror |
 | `update_settings` | `request_timeout_secs` (1-600) | Change the global request timeout |
+| `update_platform` | `id`, `name?`, `web_url?`, `username?`, `team_prefix?`, `token?`, `web_token?`, `org_map?` | Partially update a platform (including `web_token`); omitted fields and blank token strings keep existing values; returns masked `PlatformView` |
+| `create_platform` | `name`, `platform_type`, `token`, `base_url?`, `web_url?`, `username?`, `team_prefix?`, `web_token?`, `org_map?` | Create a platform; omitted URLs use that platform type's official preset; returns masked `PlatformView` |
+| `delete_platform` | `id`, `confirm` | Delete a platform and clear its repository cache; requires `confirm: true` |
 
 `owner` can contain multiple path segments (for example `group/subgroup`).
 For push mirror tools, `repo_path` is the repository path on the source

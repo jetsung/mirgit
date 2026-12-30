@@ -1073,6 +1073,74 @@ pub fn spawn_create_target_repo(
     });
 }
 
+/// 保存平台（新增或编辑），Web 端与 MCP 工具共享执行函数。
+/// 锁内校验 + 内存变更 + 快照 → drop 守卫 → 锁外 await 落库。
+/// 令牌留空沿用原值由 `commands::build_platform` 统一处理；调用方仅输出脱敏视图。
+pub async fn execute_save_platform(
+    state: &SharedState,
+    draft: &crate::commands::PlatformDraft,
+) -> Result<PlatformEntry, String> {
+    let (entry, all_platforms) = {
+        let mut holder = lock(&state.holder);
+        let existing = draft
+            .id
+            .as_deref()
+            .and_then(|id| holder.config.platforms.iter().find(|p| p.id == id).cloned());
+        if holder
+            .config
+            .is_name_taken(draft.name.trim(), draft.id.as_deref())
+        {
+            return Err(format!("平台名称「{}」已存在", draft.name.trim()));
+        }
+        let entry = crate::commands::build_platform(existing.as_ref(), draft)?;
+        if let Some(slot) = holder
+            .config
+            .platforms
+            .iter_mut()
+            .find(|p| p.id == entry.id)
+        {
+            *slot = entry.clone();
+        } else {
+            holder.config.platforms.push(entry.clone());
+        }
+        (entry, holder.config.platforms.clone())
+    };
+    crate::db::platforms::save_all(&state.db, &all_platforms)
+        .await
+        .map_err(|e| format!("保存平台失败：{e:#}"))?;
+    Ok(entry)
+}
+
+/// 删除平台并清理其仓库缓存，Web 端与 MCP 工具共享执行函数。
+/// 锁内移除平台并快照剩余列表 → drop 守卫 → 删缓存并落库；落库失败按原索引恢复内存。
+pub async fn execute_delete_platform(
+    state: &SharedState,
+    platform_id: &str,
+) -> Result<PlatformEntry, String> {
+    let (removed, index, remaining) = {
+        let mut holder = lock(&state.holder);
+        let Some(index) = holder
+            .config
+            .platforms
+            .iter()
+            .position(|p| p.id == platform_id)
+        else {
+            return Err("平台不存在或已删除".to_string());
+        };
+        let removed = holder.config.platforms.remove(index);
+        (removed, index, holder.config.platforms.clone())
+    };
+    let _ = state.cache.delete(platform_id).await;
+    if let Err(e) = crate::db::platforms::save_all(&state.db, &remaining).await {
+        let mut holder = lock(&state.holder);
+        let restore_at = index.min(holder.config.platforms.len());
+        holder.config.platforms.insert(restore_at, removed.clone());
+        tracing::warn!(%platform_id, "删除平台落库失败，回滚内存：{e:#}");
+        return Err(format!("保存配置失败：{e:#}"));
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2034,5 +2102,84 @@ mod tests {
         let events = drain_events(&mut rx);
         assert!(has_event(&events, EV_TARGET_REPO_CHECKED));
         hit.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn execute_delete_platform_removes_platform_and_clears_cache() {
+        let mut p1 = gitea_platform("p1", "https://git.example.com/api/v1");
+        p1.name = "Main".into();
+        let mut p2 = gitea_platform("p2", "https://git2.example.com/api/v1");
+        p2.name = "Second".into();
+        let state = test_state(vec![p1.clone(), p2.clone()], Some("p1"), Vec::new()).await;
+        crate::db::platforms::save_all(&state.db, &[p1, p2])
+            .await
+            .expect("初始化平台落库失败");
+        state
+            .cache
+            .save("p1", &[repo_summary("alice", "demo", Vec::new())])
+            .await
+            .expect("初始化缓存失败");
+
+        let removed = execute_delete_platform(&state, "p1")
+            .await
+            .expect("删除平台应成功");
+        assert_eq!(removed.id, "p1");
+        {
+            let holder = lock(&state.holder);
+            let ids: Vec<&str> = holder
+                .config
+                .platforms
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect();
+            assert_eq!(ids, vec!["p2"], "内存应移除已删平台");
+        }
+        let stored = crate::db::platforms::load_all(&state.db)
+            .await
+            .expect("读取平台失败");
+        assert_eq!(stored.len(), 1, "数据库应移除已删平台");
+        assert_eq!(stored[0].id, "p2");
+        let cache = state.cache.load_all().await.expect("读取缓存失败");
+        assert!(!cache.contains_key("p1"), "仓库缓存应被清理");
+    }
+
+    #[tokio::test]
+    async fn execute_delete_platform_unknown_returns_error() {
+        let mut p1 = gitea_platform("p1", "https://git.example.com/api/v1");
+        p1.name = "Main".into();
+        let state = test_state(vec![p1], Some("p1"), Vec::new()).await;
+
+        let err = execute_delete_platform(&state, "nope")
+            .await
+            .expect_err("未知平台应报错");
+        assert_eq!(err, "平台不存在或已删除");
+        assert_eq!(
+            lock(&state.holder).config.platforms.len(),
+            1,
+            "失败不应移除任何平台"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_delete_platform_db_failure_rolls_back_memory() {
+        let mut p1 = gitea_platform("p1", "https://git.example.com/api/v1");
+        p1.name = "Main".into();
+        let mut p2 = gitea_platform("p2", "https://git2.example.com/api/v1");
+        p2.name = "Second".into();
+        let state = test_state(vec![p1, p2], Some("p1"), Vec::new()).await;
+        // 关闭数据库池使落库失败。
+        state.db.close().await;
+
+        let err = execute_delete_platform(&state, "p1")
+            .await
+            .expect_err("落库失败应报错");
+        assert!(err.contains("保存配置失败"), "{err}");
+        let ids: Vec<String> = lock(&state.holder)
+            .config
+            .platforms
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(ids, vec!["p1", "p2"], "失败应按原索引恢复内存");
     }
 }

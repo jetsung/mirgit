@@ -616,7 +616,7 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 | `initialize` | 协议版本协商：支持 `2025-11-25` > `2025-06-18` > `2025-03-26`；请求版本在支持列表内原样回显，否则回服务端最高版本；返回 `capabilities: {tools: {}, resources: {}}`、`serverInfo: {name: "mirgit", version: <CARGO_PKG_VERSION>}` 与 `instructions` 用法简述 |
 | `notifications/initialized` | 通知（无 `id`），返回 202 |
 | `ping` | 返回 `result: {}` |
-| `tools/list` | 返回 12 个工具定义（`name`、`description`、`inputSchema`、`annotations`） |
+| `tools/list` | 返回 15 个工具定义（`name`、`description`、`inputSchema`、`annotations`） |
 | `tools/call` | 调用工具：`{name, arguments?}`；未知工具名 → `-32602` |
 | `resources/list` | 返回 2 个静态资源 |
 | `resources/templates/list` | 返回 3 个资源模板 |
@@ -667,13 +667,16 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 | `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 写 / 非幂等 / 非破坏 | 复用全部前置校验（目标平台存在、用户名、AtomGit 网页令牌、单仓 5 条上限、互斥）；返回 `{message, mirrors}`（脱敏） |
 | `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 写 / 非幂等 / **破坏** | 返回 `{message, mirrors}`（脱敏） |
 | `update_settings` | `request_timeout_secs: integer` | 写 / 幂等 / 非破坏 | 1–600 校验；立即生效并落库；返回 `{request_timeout_secs}` |
+| `update_platform` | `id`, `name?`, `web_url?`, `username?`, `team_prefix?`, `token?`, `web_token?`, `org_map?` | 写 / 幂等 / 非破坏 | 部分更新平台信息；`id` 必填，省略字段沿用原值，空令牌串沿用原值，`org_map` 传数组则整体覆盖；与 Web 端共用 `tasks::execute_save_platform`；返回脱敏 `PlatformView`（不含明文令牌，网页令牌仅以 `has_web_token` 表示存在性） |
+| `create_platform` | `name`、`platform_type`、`token`、`base_url?`、`web_url?`、`username?`、`team_prefix?`、`web_token?`、`org_map?` | 写 / 非幂等 / 非破坏 | 新增平台条目；`platform_type` 为小写枚举（`gitea`/`forgejo`/`gitlab`/`github`/`atomgit`/`cnb`/`codeup`）；`base_url`/`web_url` 省略时用官方预设；与 Web 端共用 `tasks::execute_save_platform`；返回脱敏 `PlatformView` |
+| `delete_platform` | `id`、`confirm: bool` | 写 / 非幂等 / **破坏** | **不可逆**；`confirm` 非 `true` 时返回 `isError`（提示需 `confirm=true`）且零副作用；删除平台并清理仓库缓存；与 Web 端共用 `tasks::execute_delete_platform`；返回 `{deleted: true, id}` |
 
 - 工具名 `snake_case`、动词开头；`inputSchema` 为手写 JSON Schema（`type: "object"`、
   `properties`、`required`、字段 `description`）；`annotations` 三项
   （`readOnlyHint`/`idempotentHint`/`destructiveHint`）与实现一致。
 - 参数缺失、类型错、空串必填项等 → `isError: true` 中文原因；未知工具名 → `-32602`。
 - `create_repo` 为单步明确操作，不做 Web 端「检测→确认→创建」两步流程，也不去重；已存在时透传平台错误。
-- 不提供平台条目增删改工具（平台条目含令牌，属敏感配置，仅经 Web 设置界面维护）。
+- 平台条目增删改查均已提供（`list_platforms`、`create_platform`、`update_platform`、`delete_platform`），结果中的令牌一律脱敏。
 
 ### 10.5 资源（只读本地缓存）
 

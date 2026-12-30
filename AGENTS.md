@@ -25,7 +25,7 @@
   结果经 SSE 事件回推；同时暴露 `execute_*` 共享执行函数供 MCP 工具直接调用）、
   `events.rs`（事件载荷，禁止携带裸令牌）、`logic.rs`（纯函数）、
   `mcp/**`（MCP 服务：`mod.rs` axum handler 与 JSON-RPC 分发、`protocol.rs` 信封/错误码/版本协商、
-  `token.rs` 令牌解析/生成/常量时间比较、`tools.rs` 12 个工具 schema 与分发、`resources.rs`
+  `token.rs` 令牌解析/生成/常量时间比较、`tools.rs` 15 个工具 schema 与分发、`resources.rs`
   只读资源与模板）、`providers/**`、`models.rs`、`config.rs`（`config.toml` + 环境变量）。
 - **通信边界**：命令走请求/响应（前端 `api.call` = fetch，非 2xx 抛后端 `{"message"}` 文案），
   后台进展走 SSE（后端 broadcast → `GET /api/events` → 前端单例 `EventSource`，消息格式
@@ -159,13 +159,14 @@
       管理端点（会话或 Bearer 认证）：`GET /api/token` → `{enabled, source, masked_token}`
       （source 枚举 `settings`/`none`）；`POST /api/token` → `{token, masked_token, source}`；
       `DELETE /api/token` → `{ok: true}`（清除数据库令牌后 `/mcp` 与 Bearer API 鉴权均失效）。
-    - 工具（12 个，snake_case，手写 JSON Schema + `annotations` 三项）：`list_platforms`、
+    - 工具（15 个，snake_case，手写 JSON Schema + `annotations` 三项）：`list_platforms`、
       `list_repos`、`get_repo_details`、`get_settings`、`update_repo`、`create_repo`、
       `delete_repo`（`confirm != true` 返回 `isError` 且零请求）、`transfer_repo`
       （`confirm != true` 返回 `isError` 且零请求）、`list_mirrors`、`add_mirror`、
-      `remove_mirror`、`update_settings`。**所有工具必须复用 `tasks::execute_*` 共享执行函数**
-      （限流退避、互斥标志、缓存落库/Redis、SSE 事件一致），不得另写一套业务逻辑；
-      `platform_id` 显式传入时不改变 Web 端 `selected_platform_id`。
+      `remove_mirror`、`update_settings`、`update_platform`、`create_platform`、
+      `delete_platform`（`confirm != true` 返回 `isError` 且零副作用）。**所有工具必须复用 `tasks::execute_*` 共享执行函数**
+      （限流退避、互斥标志、缓存落库/Redis、SSE 事件一致；平台保存复用 `tasks::execute_save_platform`，平台删除复用 `tasks::execute_delete_platform`），
+      不得另写一套业务逻辑；`platform_id` 显式传入时不改变 Web 端 `selected_platform_id`。
     - 结果：成功 `content: [{type:"text", text:<pretty JSON>}]`（对象/数组另附 `structuredContent`）；
       业务/参数错误 `isError: true` 中文「错误：…」；未知工具名 → `-32602`。
     - 资源（只读本地缓存，不发起任何网络请求，`application/json` 且脱敏）：静态

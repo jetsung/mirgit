@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::PlatformView;
 use crate::events::{MirrorRefreshSource, sanitize_repos};
 use crate::mcp::protocol::{INVALID_PARAMS, RpcError};
-use crate::models::RepoMetadataUpdate;
+use crate::models::{PlatformType, RepoMetadataUpdate};
 use crate::tasks;
 use crate::web::{SharedState, lock};
 
@@ -32,6 +32,9 @@ const TOOL_NAMES: &[&str] = &[
     "add_mirror",
     "remove_mirror",
     "update_settings",
+    "update_platform",
+    "create_platform",
+    "delete_platform",
 ];
 
 /// 工具定义列表（`tools/list` 的 `tools` 字段）。
@@ -346,6 +349,144 @@ pub fn tool_definitions() -> Vec<Value> {
                 destructive: false,
             },
         ),
+        tool_def(
+            "update_platform",
+            "更新指定平台的名称、用户名、团队前缀、组织映射及访问令牌/网页令牌（部分更新，省略字段沿用原值；令牌留空沿用原值）。返回脱敏平台视图，不含明文令牌。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "平台 id（必填，编辑既有平台）"
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "平台名称；省略沿用原值"
+                    },
+                    "web_url": {
+                        "type": "string",
+                        "description": "网页地址；省略沿用原值"
+                    },
+                    "username": {
+                        "type": "string",
+                        "description": "用户名；省略沿用原值"
+                    },
+                    "team_prefix": {
+                        "type": "string",
+                        "description": "团队前缀（Codeup 专用）；省略沿用原值"
+                    },
+                    "token": {
+                        "type": "string",
+                        "description": "平台访问令牌；不传或空串沿用原值"
+                    },
+                    "web_token": {
+                        "type": "string",
+                        "description": "网页令牌（AtomGit 推送镜像需要）；不传或空串沿用原值"
+                    },
+                    "org_map": {
+                        "type": "array",
+                        "description": "组织名映射规则；省略沿用原值，传数组则整体覆盖",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from": {"type": "string"},
+                                "to": {"type": "string"}
+                            },
+                            "required": ["from", "to"]
+                        }
+                    }
+                },
+                "required": ["id"]
+            }),
+            Annotation {
+                read_only: false,
+                idempotent: true,
+                destructive: false,
+            },
+        ),
+        tool_def(
+            "create_platform",
+            "新增平台条目（与 Web 端新增平台一致，名称全局唯一）。base_url/web_url 省略时使用该平台类型的官方预设；返回脱敏平台视图，不含明文令牌。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "平台名称（全局唯一）"
+                    },
+                    "platform_type": {
+                        "type": "string",
+                        "enum": ["gitea", "forgejo", "gitlab", "github", "atomgit", "cnb", "codeup"],
+                        "description": "平台类型（小写）"
+                    },
+                    "token": {
+                        "type": "string",
+                        "description": "平台访问令牌（必填）"
+                    },
+                    "base_url": {
+                        "type": "string",
+                        "description": "API 基址；省略时使用该平台类型的官方预设"
+                    },
+                    "web_url": {
+                        "type": "string",
+                        "description": "网页访问地址；省略时使用该平台类型的官方预设"
+                    },
+                    "username": {
+                        "type": "string",
+                        "description": "认证用户名；省略为空串"
+                    },
+                    "team_prefix": {
+                        "type": "string",
+                        "description": "团队前缀（Codeup 专用）；其他平台忽略"
+                    },
+                    "web_token": {
+                        "type": "string",
+                        "description": "网页令牌（AtomGit 推送镜像需要）；省略为空串"
+                    },
+                    "org_map": {
+                        "type": "array",
+                        "description": "组织名映射规则；整体保存",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from": {"type": "string"},
+                                "to": {"type": "string"}
+                            },
+                            "required": ["from", "to"]
+                        }
+                    }
+                },
+                "required": ["name", "platform_type", "token"]
+            }),
+            Annotation {
+                read_only: false,
+                idempotent: false,
+                destructive: false,
+            },
+        ),
+        tool_def(
+            "delete_platform",
+            "删除指定平台条目并清理其仓库缓存（不可逆）。必须传入 confirm=true 才会执行；缺少确认时不删除任何数据。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "平台 id"
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "破坏性操作确认，必须为 true 才会执行删除"
+                    }
+                },
+                "required": ["id", "confirm"]
+            }),
+            Annotation {
+                read_only: false,
+                idempotent: false,
+                destructive: true,
+            },
+        ),
     ]
 }
 
@@ -434,6 +575,9 @@ async fn dispatch_tool(
         "add_mirror" => tool_add_mirror(state, arguments).await,
         "remove_mirror" => tool_remove_mirror(state, arguments).await,
         "update_settings" => tool_update_settings(state, arguments).await,
+        "update_platform" => tool_update_platform(state, arguments).await,
+        "create_platform" => tool_create_platform(state, arguments).await,
+        "delete_platform" => tool_delete_platform(state, arguments).await,
         other => Err(format!("未知工具：{other}")),
     }
 }
@@ -742,6 +886,96 @@ async fn tool_update_settings(state: &SharedState, arguments: &Value) -> Result<
     Ok(json!({ "request_timeout_secs": secs }))
 }
 
+/// `update_platform`：部分更新平台信息（含 token / web_token），复用 Web 端共享执行函数；
+/// 锁内取快照作为默认值，drop 守卫后再 await 落库；仅输出脱敏平台视图。
+async fn tool_update_platform(state: &SharedState, arguments: &Value) -> Result<Value, String> {
+    let map = require_object(arguments)?;
+    let id = required_str(map, "id")?;
+    let existing = {
+        let holder = lock(&state.holder);
+        holder
+            .config
+            .platforms
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| "平台不存在".to_string())?
+    };
+    let draft = crate::commands::PlatformDraft {
+        id: Some(existing.id.clone()),
+        name: optional_str(map, "name")?.unwrap_or(existing.name),
+        platform_type: existing.platform_type,
+        base_url: existing.base_url,
+        web_url: optional_str(map, "web_url")?.unwrap_or(existing.web_url),
+        username: optional_str(map, "username")?.unwrap_or(existing.username),
+        team_prefix: optional_str(map, "team_prefix")?.unwrap_or(existing.team_prefix),
+        token: optional_str(map, "token")?.unwrap_or_default(),
+        web_token: optional_str(map, "web_token")?.unwrap_or_default(),
+        org_map: match map.get("org_map") {
+            None | Some(Value::Null) => existing.org_map,
+            Some(v) => {
+                serde_json::from_value(v.clone()).map_err(|e| format!("参数 org_map 无效：{e}"))?
+            }
+        },
+    };
+    let entry = tasks::execute_save_platform(state, &draft).await?;
+    to_json(&crate::commands::PlatformView::from(&entry), "平台视图")
+}
+
+/// `create_platform`：新增平台条目，复用 `execute_save_platform`；仅输出脱敏视图。
+async fn tool_create_platform(state: &SharedState, arguments: &Value) -> Result<Value, String> {
+    let map = require_object(arguments)?;
+    let name = required_str(map, "name")?;
+    let platform_type_str = required_str(map, "platform_type")?;
+    let platform_type: PlatformType = serde_json::from_value(json!(platform_type_str))
+        .map_err(|_| format!("未知平台类型：{platform_type_str}"))?;
+    let token = required_str(map, "token")?;
+    let preset = crate::logic::platform_url_preset(platform_type);
+    let base_url = match optional_str(map, "base_url")? {
+        Some(v) => v,
+        None => preset.api.to_string(),
+    };
+    let web_url = match optional_str(map, "web_url")? {
+        Some(v) => v,
+        None => preset.web.to_string(),
+    };
+    let org_map = match map.get("org_map") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => {
+            serde_json::from_value(v.clone()).map_err(|e| format!("参数 org_map 无效：{e}"))?
+        }
+    };
+    let draft = crate::commands::PlatformDraft {
+        id: None,
+        name,
+        platform_type,
+        base_url,
+        web_url,
+        username: optional_str(map, "username")?.unwrap_or_default(),
+        team_prefix: optional_str(map, "team_prefix")?.unwrap_or_default(),
+        token,
+        web_token: optional_str(map, "web_token")?.unwrap_or_default(),
+        org_map,
+    };
+    let entry = tasks::execute_save_platform(state, &draft).await?;
+    to_json(&crate::commands::PlatformView::from(&entry), "平台视图")
+}
+
+/// `delete_platform`：必须 `confirm=true`；与 Web 端共用 `execute_delete_platform`。
+async fn tool_delete_platform(state: &SharedState, arguments: &Value) -> Result<Value, String> {
+    let map = require_object(arguments)?;
+    let confirm = optional_bool(map, "confirm", false)?;
+    if !confirm {
+        return Err("删除平台会移除平台配置与仓库缓存，需显式传入 confirm=true 确认".to_string());
+    }
+    let id = required_str(map, "id")?;
+    tasks::execute_delete_platform(state, &id).await?;
+    Ok(json!({
+        "deleted": true,
+        "id": id,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -849,7 +1083,12 @@ mod tests {
             );
             assert_eq!(get(name)["annotations"]["destructiveHint"], false);
         }
-        for name in ["delete_repo", "transfer_repo", "remove_mirror"] {
+        for name in [
+            "delete_repo",
+            "transfer_repo",
+            "remove_mirror",
+            "delete_platform",
+        ] {
             assert_eq!(
                 get(name)["annotations"]["destructiveHint"],
                 true,
@@ -857,14 +1096,20 @@ mod tests {
             );
             assert_eq!(get(name)["annotations"]["readOnlyHint"], false);
         }
-        for name in ["update_repo", "update_settings"] {
+        for name in ["update_repo", "update_settings", "update_platform"] {
             assert_eq!(
                 get(name)["annotations"]["idempotentHint"],
                 true,
                 "{name} 应幂等"
             );
         }
-        for name in ["create_repo", "transfer_repo", "add_mirror"] {
+        for name in [
+            "create_repo",
+            "transfer_repo",
+            "add_mirror",
+            "create_platform",
+            "delete_platform",
+        ] {
             assert_eq!(
                 get(name)["annotations"]["idempotentHint"],
                 false,
@@ -2053,5 +2298,342 @@ mod tests {
 
         // 重置回默认超时，避免影响同进程其他测试的全局 provider 超时。
         crate::providers::set_request_timeout_secs(crate::models::DEFAULT_REQUEST_TIMEOUT_SECS);
+    }
+
+    #[tokio::test]
+    async fn update_platform_refreshes_web_token_and_persists_without_leaking() {
+        let mut atomgit = PlatformEntry::new(
+            "ag",
+            "alice",
+            "https://api.atomgit.com/api/v5",
+            "https://atomgit.com",
+            TOKEN,
+            PlatformType::AtomGit,
+        );
+        atomgit.id = "ag".into();
+        atomgit.name = "AtomGit".into();
+        atomgit.web_token = WEB_TOKEN.to_string();
+        let state = test_state(vec![atomgit], Some("ag"), vec![]).await;
+
+        let new_web = "NEW-WEB-TOKEN-9999";
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "update_platform", "arguments": {
+                "id": "ag", "web_token": new_web
+            }}),
+        )
+        .await
+        .unwrap();
+        assert!(result.get("isError").is_none(), "{result}");
+        let text = call_result_text(&result);
+        assert!(!text.contains(new_web), "结果不得含明文网页令牌：{text}");
+        assert!(!text.contains(TOKEN), "结果不得含明文平台令牌：{text}");
+        assert!(!text.contains(WEB_TOKEN), "结果不得含旧网页令牌：{text}");
+        let view = &result["structuredContent"];
+        assert_eq!(view["id"], "ag");
+        assert_eq!(view["name"], "AtomGit");
+        assert_eq!(view["username"], "alice");
+        assert_eq!(view["has_web_token"], true);
+        // masked_token 对应平台 API 令牌（未改动），网页令牌仅以 has_web_token 表示存在性。
+        assert_eq!(view["masked_token"], "****1234");
+        assert!(view.get("web_token").is_none(), "视图不得含 web_token 字段");
+        assert!(view.get("token").is_none(), "视图不得含 token 字段");
+
+        let in_mem = lock(&state.holder)
+            .config
+            .platforms
+            .iter()
+            .find(|p| p.id == "ag")
+            .cloned()
+            .unwrap();
+        assert_eq!(in_mem.web_token, new_web);
+        assert_eq!(in_mem.token, TOKEN, "未传 token 时应沿用原值");
+        assert_eq!(in_mem.name, "AtomGit");
+        let stored = crate::db::platforms::load_all(&state.db).await.unwrap();
+        assert_eq!(stored[0].web_token, new_web, "新网页令牌应落库");
+        assert_eq!(stored[0].token, TOKEN);
+    }
+
+    #[tokio::test]
+    async fn update_platform_partial_fields_and_errors() {
+        let mut atomgit = PlatformEntry::new(
+            "ag",
+            "alice",
+            "https://api.atomgit.com/api/v5",
+            "https://atomgit.com",
+            TOKEN,
+            PlatformType::AtomGit,
+        );
+        atomgit.id = "ag".into();
+        atomgit.web_token = WEB_TOKEN.to_string();
+        let state = test_state(vec![atomgit], None, vec![]).await;
+
+        // 部分字段更新；令牌传空串沿用原值。
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "update_platform", "arguments": {
+                "id": "ag", "name": "AtomGit 主", "username": "bob", "token": "", "web_token": ""
+            }}),
+        )
+        .await
+        .unwrap();
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(result["structuredContent"]["name"], "AtomGit 主");
+        assert_eq!(result["structuredContent"]["username"], "bob");
+        assert_eq!(result["structuredContent"]["masked_token"], "****1234");
+        {
+            let p = lock(&state.holder).config.platforms[0].clone();
+            assert_eq!(p.token, TOKEN);
+            assert_eq!(p.web_token, WEB_TOKEN);
+            assert_eq!(p.base_url, "https://api.atomgit.com/api/v5");
+        }
+
+        // 缺少 id、平台不存在、非法 org_map。
+        let missing = handle_tools_call(
+            &state,
+            &json!({"name": "update_platform", "arguments": {"web_token": "X"}}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&missing, "缺少必填参数 id");
+
+        let unknown = handle_tools_call(
+            &state,
+            &json!({"name": "update_platform", "arguments": {"id": "nope", "name": "X"}}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&unknown, "平台不存在");
+
+        let bad_map = handle_tools_call(
+            &state,
+            &json!({"name": "update_platform", "arguments": {"id": "ag", "org_map": "bad"}}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&bad_map, "org_map 无效");
+    }
+
+    #[tokio::test]
+    async fn create_platform_persists_masked_view_without_leaking_token() {
+        let state = test_state(vec![], None, vec![]).await;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "create_platform", "arguments": {
+                "name": "Main",
+                "platform_type": "gitea",
+                "base_url": "https://git.example.com/api/v1",
+                "web_url": "https://git.example.com",
+                "username": "alice",
+                "token": TOKEN
+            }}),
+        )
+        .await
+        .unwrap();
+        assert!(result.get("isError").is_none(), "{result}");
+        let text = call_result_text(&result);
+        assert!(!text.contains(TOKEN), "结果不得含明文令牌：{text}");
+        assert_eq!(result["structuredContent"]["name"], "Main");
+        assert_eq!(result["structuredContent"]["masked_token"], "****1234");
+        assert!(result["structuredContent"].get("token").is_none());
+        let view = &result["structuredContent"];
+        let id = view["id"].as_str().expect("应返回平台 id").to_string();
+
+        let in_mem = lock(&state.holder)
+            .config
+            .platforms
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .expect("内存应包含新平台");
+        assert_eq!(in_mem.name, "Main");
+        assert_eq!(in_mem.token, TOKEN);
+        assert_eq!(in_mem.username, "alice");
+        let stored = crate::db::platforms::load_all(&state.db)
+            .await
+            .expect("读取平台失败");
+        assert_eq!(stored.len(), 1, "新平台应已落库");
+        assert_eq!(stored[0].id, id);
+        assert_eq!(stored[0].token, TOKEN);
+
+        let listed = handle_tools_call(&state, &json!({"name": "list_platforms", "arguments": {}}))
+            .await
+            .unwrap();
+        assert_eq!(listed["structuredContent"]["platforms"][0]["id"], id);
+    }
+
+    #[tokio::test]
+    async fn create_platform_uses_official_preset_when_urls_omitted() {
+        let state = test_state(vec![], None, vec![]).await;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "create_platform", "arguments": {
+                "name": "GH",
+                "platform_type": "github",
+                "token": TOKEN
+            }}),
+        )
+        .await
+        .unwrap();
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(
+            result["structuredContent"]["base_url"],
+            "https://api.github.com"
+        );
+        assert_eq!(result["structuredContent"]["web_url"], "https://github.com");
+    }
+
+    #[tokio::test]
+    async fn create_platform_rejects_duplicate_name_without_writes() {
+        let mut existing = gitea_platform("p1", "https://git.example.com/api/v1");
+        existing.name = "Main".into();
+        let state = test_state(vec![existing], None, vec![]).await;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "create_platform", "arguments": {
+                "name": "Main",
+                "platform_type": "gitea",
+                "token": TOKEN
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "已存在");
+        assert_eq!(lock(&state.holder).config.platforms.len(), 1);
+        let stored = crate::db::platforms::load_all(&state.db).await.unwrap();
+        assert!(stored.is_empty(), "失败时不得写入数据库");
+    }
+
+    #[tokio::test]
+    async fn create_platform_rejects_missing_or_invalid_params() {
+        let state = test_state(vec![], None, vec![]).await;
+        let cases = [
+            (
+                json!({"name": "A", "platform_type": "gitea"}),
+                "缺少必填参数 token",
+            ),
+            (
+                json!({"name": "A", "platform_type": "gitea", "token": "  "}),
+                "参数 token 不能为空",
+            ),
+            (
+                json!({"name": "A", "platform_type": "nope", "token": TOKEN}),
+                "未知平台类型：nope",
+            ),
+            (
+                json!({"name": "A", "platform_type": "gitea", "token": TOKEN, "base_url": ""}),
+                "API 基址不能为空",
+            ),
+        ];
+        for (args, needle) in cases {
+            let result = handle_tools_call(
+                &state,
+                &json!({"name": "create_platform", "arguments": args}),
+            )
+            .await
+            .unwrap();
+            assert_tool_error(&result, needle);
+        }
+        assert!(
+            lock(&state.holder).config.platforms.is_empty(),
+            "失败不得创建平台"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_platform_requires_confirm_without_side_effects() {
+        let platform = gitea_platform("p1", "https://git.example.com/api/v1");
+        let state = test_state(vec![platform], Some("p1"), vec![]).await;
+
+        let missing = handle_tools_call(
+            &state,
+            &json!({"name": "delete_platform", "arguments": {"id": "p1"}}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&missing, "confirm=true");
+
+        let refused = handle_tools_call(
+            &state,
+            &json!({"name": "delete_platform", "arguments": {"id": "p1", "confirm": false}}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&refused, "confirm=true");
+
+        let bad_type = handle_tools_call(
+            &state,
+            &json!({"name": "delete_platform", "arguments": {"id": "p1", "confirm": "yes"}}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&bad_type, "参数 confirm 必须是布尔值");
+
+        assert_eq!(
+            lock(&state.holder).config.platforms.len(),
+            1,
+            "未确认时不得删除平台"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_platform_confirmed_removes_platform_and_clears_cache() {
+        let mut p1 = gitea_platform("p1", "https://git.example.com/api/v1");
+        p1.name = "Main".into();
+        let mut p2 = gitea_platform("p2", "https://git2.example.com/api/v1");
+        p2.name = "Second".into();
+        let state = test_state(vec![p1.clone(), p2.clone()], Some("p1"), vec![]).await;
+        crate::db::platforms::save_all(&state.db, &[p1, p2])
+            .await
+            .expect("初始化平台落库失败");
+        state
+            .cache
+            .save("p1", &[repo_summary("alice", "demo", vec![])])
+            .await
+            .expect("初始化缓存失败");
+
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "delete_platform", "arguments": {"id": "p1", "confirm": true}}),
+        )
+        .await
+        .unwrap();
+        assert!(result.get("isError").is_none(), "{result}");
+        assert_eq!(result["structuredContent"]["deleted"], true);
+        assert_eq!(result["structuredContent"]["id"], "p1");
+
+        let ids: Vec<String> = lock(&state.holder)
+            .config
+            .platforms
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(ids, vec!["p2"], "内存应移除已删平台");
+        let stored = crate::db::platforms::load_all(&state.db).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, "p2");
+        let cache = state.cache.load_all().await.unwrap();
+        assert!(!cache.contains_key("p1"), "仓库缓存应被清理");
+
+        let listed = handle_tools_call(&state, &json!({"name": "list_platforms", "arguments": {}}))
+            .await
+            .unwrap();
+        let platforms = listed["structuredContent"]["platforms"].as_array().unwrap();
+        assert_eq!(platforms.len(), 1);
+        assert_eq!(platforms[0]["id"], "p2");
+    }
+
+    #[tokio::test]
+    async fn delete_platform_unknown_is_tool_error() {
+        let platform = gitea_platform("p1", "https://git.example.com/api/v1");
+        let state = test_state(vec![platform], Some("p1"), vec![]).await;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "delete_platform", "arguments": {"id": "nope", "confirm": true}}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "平台不存在或已删除");
+        assert_eq!(lock(&state.holder).config.platforms.len(), 1);
     }
 }

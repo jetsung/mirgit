@@ -174,7 +174,7 @@ pub fn initialize_result(params: &Value) -> Value {
             "name": "mirgit",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "instructions": "MirGit 多平台 Git 仓库与推送镜像管理服务：可查询平台与仓库、读取或更新仓库元数据、创建/删除仓库、管理推送镜像、读写全局设置。delete_repo 等破坏性操作需显式传入 confirm=true。",
+        "instructions": "MirGit 多平台 Git 仓库与推送镜像管理服务：可查询与更新平台信息（含网页令牌）、读取或更新仓库元数据、创建/删除仓库、管理推送镜像、读写全局设置。delete_repo 等破坏性操作需显式传入 confirm=true。",
     })
 }
 
