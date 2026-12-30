@@ -25,30 +25,32 @@
   结果经 SSE 事件回推；同时暴露 `execute_*` 共享执行函数供 MCP 工具直接调用）、
   `events.rs`（事件载荷，禁止携带裸令牌）、`logic.rs`（纯函数）、
   `mcp/**`（MCP 服务：`mod.rs` axum handler 与 JSON-RPC 分发、`protocol.rs` 信封/错误码/版本协商、
-  `token.rs` 令牌解析/生成/常量时间比较、`tools.rs` 11 个工具 schema 与分发、`resources.rs`
+  `token.rs` 令牌解析/生成/常量时间比较、`tools.rs` 12 个工具 schema 与分发、`resources.rs`
   只读资源与模板）、`providers/**`、`models.rs`、`config.rs`（`config.toml` + 环境变量）。
 - **通信边界**：命令走请求/响应（前端 `api.call` = fetch，非 2xx 抛后端 `{"message"}` 文案），
   后台进展走 SSE（后端 broadcast → `GET /api/events` → 前端单例 `EventSource`，消息格式
   `"{event_name}|{json_body}"`）：`progress`、`repos-loaded`、`repo-details-loaded`、
-  `repo-updated`、`repo-deleted`、`mirrors-loaded`、`target-repo-checked`、`operation-result`。
+  `repo-updated`、`repo-deleted`、`repo-transferred`、`mirrors-loaded`、`target-repo-checked`、`operation-result`。
   事件载荷定义以 `events.rs` 为准，前端 `types.ts` 手写对应 interface（snake_case），
   以契约测试（`contract.test.ts`）对齐。
 - **REST 端点**（业务路由统一挂 `require_auth` 中间件）：`/api/config`、`/api/platforms`、
   `/api/platforms/reorder`、`/api/platforms/{id}`、`/api/settings`、
   `/api/select-platform`、`/api/selected-platform`、`/api/repos`、`/api/refresh-repos`、
   `/api/fetch-repo-details`、`/api/update-repo`、`/api/delete-repo`、`/api/repo-deleting`、
+  `/api/transfer-repo`、`/api/repo-transferring`、
   `/api/list-mirrors`、`/api/add-mirror`、`/api/remove-mirror`、`/api/mirror-applying`、
   `/api/check-target-repo`、`/api/create-target-repo`、`/api/open-in-browser`、`/api/events`、
   `/api/mcp`、`/api/mcp/token`；
   公开端点：`/api/auth/*`、`/api/official-urls/{platform_type}`、`/api/version`、`/`、
   `/login`、`/setup`、`/app`（Astro 多页入口）、`/favicon.ico`、`/{*path}` 静态资源、
   **根路径 `/mcp`**（POST 为 MCP 无状态 Streamable HTTP 端点，自带 Bearer 认证与 Origin 校验；
+  业务路由 `require_auth` 接受会话 Cookie 或同一访问令牌的 `Authorization: Bearer`；
   GET/DELETE 返回 405 + `Allow: POST`，不走会话中间件）。
 - **前端结构**（Astro 多页，参考 unidns）：`src/pages/{index,login,setup,app}.astro`
   （`index` 按登录态重定向 `/setup`/`/login`/`/app`；`login`/`setup` 共用
   `components/AuthLayout.astro`；`app.astro` 静态骨架 + 脚本引导）、
   `lib/app.ts`（主应用状态/渲染/SSE/批量驱动器）、`lib/ui.ts`（esc/toast/popover/modal）、
-  `lib/dialogs.ts`（平台弹窗/确认窗/全局设置含 MCP 服务区块）、`lib/repo-edit.ts`（仓库编辑+MirrorTab）、
+  `lib/dialogs.ts`（平台弹窗/确认窗/全局设置含访问令牌与 MCP 服务区块）、`lib/repo-edit.ts`（仓库编辑+MirrorTab）、
   `lib/batch.ts`（批量设置镜像）、`api.ts`（fetch + EventSource 封装，`openInBrowser` 返回 URL
   后自行 `window.open`）、`types.ts`（线缆类型）、`components/*.css`（各弹窗/组件样式）、
   `utils/`（repo-filter、mirror-path、display）。前端无框架组件与 React 依赖。
@@ -145,20 +147,22 @@
       `2025-03-26`），不分配 `Mcp-Session-Id`、不提供 SSE 流/批量数组/会话删除；`GET`/`DELETE /mcp`
       返回 405 + `Allow: POST`；无 `id` 通知返回 202 空体；非法 JSON 返回 HTTP 400 + `-32700`；
       其余 JSON-RPC 错误（`-32600`/`-32601`/`-32602`）为 HTTP 200 error 响应。
-    - 认证：`Authorization: Bearer <token>`（scheme 大小写不敏感）；来源优先级
-      **`MIRGIT_MCP_TOKEN`（env）> `config.toml` 的 `mcp_token` > 数据库 `settings.mcp_token`**；
-      三者皆无时恒 401；缺失/错误/未配置统一 401 + `WWW-Authenticate: Bearer`；比较用常量时间。
-      `SharedState` 保留 `mcp_token_env` / `mcp_token_file` 以便区分来源展示。
+    - 认证：`Authorization: Bearer <token>`（scheme 大小写不敏感）；令牌**只来自数据库
+      `settings.mcp_token`**（由设置页生成，不提供环境变量/配置文件入口）；未配置时恒 401；
+      缺失/错误/未配置统一 401 + `WWW-Authenticate: Bearer`；比较用常量时间。
+      同一令牌也可经 `Authorization: Bearer` 访问受保护的 REST API（`require_auth` 同时接受
+      会话 Cookie 或 Bearer 令牌）。
     - **Origin 校验在认证之前**：有 `Origin` 且其 `host[:port]` 与 `Host` 不一致、或 `Origin: null`、
       非 http(s)、带路径 → 403；无 `Origin` 放行（不校验 scheme）。
     - 令牌：`mgt_` + 64 hex；脱敏沿用 `mask_token()`（`****` + 末 4 位）；明文仅在
       `POST /api/mcp/token` 响应返回一次，`GET /api/mcp`、日志、错误文案、事件/资源一律脱敏。
-      管理端点（会话认证）：`GET /api/mcp` → `{enabled, source, masked_token}`（source 枚举
-      `env`/`config`/`settings`/`none`）；`POST /api/mcp/token` → `{token, masked_token, source}`；
-      `DELETE /api/mcp/token` → `{ok: true}`（仅删数据库值，env/config 来源不受影响）。
-    - 工具（11 个，snake_case，手写 JSON Schema + `annotations` 三项）：`list_platforms`、
+      管理端点（会话或 Bearer 认证）：`GET /api/mcp` → `{enabled, source, masked_token}`
+      （source 枚举 `settings`/`none`）；`POST /api/mcp/token` → `{token, masked_token, source}`；
+      `DELETE /api/mcp/token` → `{ok: true}`（清除数据库令牌后 `/mcp` 与 Bearer API 鉴权均失效）。
+    - 工具（12 个，snake_case，手写 JSON Schema + `annotations` 三项）：`list_platforms`、
       `list_repos`、`get_repo_details`、`get_settings`、`update_repo`、`create_repo`、
-      `delete_repo`（`confirm != true` 返回 `isError` 且零请求）、`list_mirrors`、`add_mirror`、
+      `delete_repo`（`confirm != true` 返回 `isError` 且零请求）、`transfer_repo`
+      （`confirm != true` 返回 `isError` 且零请求）、`list_mirrors`、`add_mirror`、
       `remove_mirror`、`update_settings`。**所有工具必须复用 `tasks::execute_*` 共享执行函数**
       （限流退避、互斥标志、缓存落库/Redis、SSE 事件一致），不得另写一套业务逻辑；
       `platform_id` 显式传入时不改变 Web 端 `selected_platform_id`。
@@ -263,8 +267,9 @@
   setup/login 成功即 `session.insert`，logout `remove`；口令经 argon2id 哈希存 `auth` 表。
 - **SSE**：`EventHub`（`tokio::sync::broadcast` channel(256)），任务推送、`/api/events`
   消费；客户端断开即丢弃，不重放。
-- **MCP 认证**：独立于 Web 会话的 Bearer 令牌（`/mcp` 不走 `require_auth` 会话中间件）；
-  设置页生成的令牌存 `settings.mcp_token`，`config.toml`/环境变量来源优先且不因清除数据库值而失效；
+- **访问令牌认证**：令牌只存于数据库 `settings.mcp_token`（由设置页生成）；`/mcp` 不走 `require_auth`
+  会话中间件、自带 Bearer 认证；受保护的 REST API 经 `require_auth` 同时接受会话 Cookie 或
+  `Authorization: Bearer <同一令牌>`；未配置令牌时 `/mcp` 恒 401、REST API 仅接受会话 Cookie；
   测试辅助 `web::test_support::{test_state, send, json_request, login_cookie}` 供 Web 与 MCP 测试共用。
 
 ## 新增平台 provider 清单（按顺序）

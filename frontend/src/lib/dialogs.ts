@@ -272,10 +272,8 @@ export function openPlatformDeleteConfirm(opts: {
 
 // ---------- 全局设置 ----------
 
-/** MCP 令牌来源的中文说明（与后端 TokenSource::as_str 对应）。 */
+/** 访问令牌来源的中文说明（与后端 TokenSource::as_str 对应）。 */
 const MCP_SOURCE_LABEL: Record<McpTokenSource, string> = {
-  env: "环境变量 MIRGIT_MCP_TOKEN",
-  config: "配置文件 mcp_token",
   settings: "设置页生成的令牌",
   none: "未配置",
 };
@@ -298,18 +296,13 @@ export function openGlobalSettingsDialog(opts: {
       </p>
 
       <div class="gs-section">
-        <p class="gs-section-title">MCP 服务</p>
-        <div class="gs-mcp-row">
-          <span class="gs-mcp-label">端点</span>
-          <code class="gs-mcp-value" data-mcp="endpoint"></code>
-        </div>
+        <p class="gs-section-title">访问令牌</p>
         <div class="gs-mcp-row">
           <span class="gs-mcp-label">状态</span>
           <span class="gs-mcp-status" data-mcp="status">读取中…</span>
         </div>
-        <p class="gs-mcp-note" data-mcp="source-note" style="display:none"></p>
         <div class="gs-mcp-token" data-mcp="token-box" style="display:none">
-          <input type="text" readonly data-mcp="token-input" aria-label="MCP 明文令牌" />
+          <input type="text" readonly data-mcp="token-input" aria-label="访问令牌（明文）" />
           <button type="button" data-act="copy-token">复制</button>
         </div>
         <p class="gs-mcp-note" data-mcp="token-note" style="display:none">
@@ -320,10 +313,21 @@ export function openGlobalSettingsDialog(opts: {
           <button type="button" data-act="del-token">停用</button>
         </div>
         <p class="gs-mcp-note">
-          客户端以 HTTP 方式连接：<code>Authorization: Bearer &lt;令牌&gt;</code>。
-          来源优先级：环境变量 MIRGIT_MCP_TOKEN &gt; 配置文件 mcp_token &gt; 设置页生成的令牌。
+          客户端以 HTTP 方式携带：<code>Authorization: Bearer &lt;令牌&gt;</code>。
+          同一令牌可用于 MCP（<code>/mcp</code>）、REST API 与项目 SKILL。
         </p>
         <div class="gs-mcp-error" data-mcp="error" style="display:none"></div>
+      </div>
+
+      <div class="gs-section">
+        <p class="gs-section-title">MCP 服务</p>
+        <div class="gs-mcp-row">
+          <span class="gs-mcp-label">端点</span>
+          <code class="gs-mcp-value" data-mcp="endpoint"></code>
+        </div>
+        <p class="gs-mcp-note">
+          无状态 Streamable HTTP（JSON-RPC 2.0），请求头携带 <code>Authorization: Bearer &lt;令牌&gt;</code>。
+        </p>
       </div>
 
       <div class="gs-error" style="display:none"></div>
@@ -377,11 +381,10 @@ export function openGlobalSettingsDialog(opts: {
     }
   });
 
-  // ----- MCP 服务区块：令牌状态、生成/重置/停用与一次性明文复制 -----
+  // ----- 访问令牌区块：状态、生成/重置/停用与一次性明文复制 -----
 
   const mcpEndpointEl = modal.body.querySelector<HTMLElement>('[data-mcp="endpoint"]')!;
   const mcpStatusEl = modal.body.querySelector<HTMLElement>('[data-mcp="status"]')!;
-  const mcpSourceNoteEl = modal.body.querySelector<HTMLElement>('[data-mcp="source-note"]')!;
   const mcpTokenBox = modal.body.querySelector<HTMLElement>('[data-mcp="token-box"]')!;
   const mcpTokenInput = modal.body.querySelector<HTMLInputElement>('[data-mcp="token-input"]')!;
   const mcpTokenNote = modal.body.querySelector<HTMLElement>('[data-mcp="token-note"]')!;
@@ -417,12 +420,6 @@ export function openGlobalSettingsDialog(opts: {
     } else {
       mcpStatusEl.textContent = "未启用（尚未配置访问令牌）";
     }
-    if (status.source === "env" || status.source === "config") {
-      mcpSourceNoteEl.textContent = `当前由${MCP_SOURCE_LABEL[status.source]}提供令牌；生成或停用设置页令牌不会改变实际生效来源。`;
-      mcpSourceNoteEl.style.display = "";
-    } else {
-      mcpSourceNoteEl.style.display = "none";
-    }
     genBtn.textContent = status.source === "settings" ? "重置令牌" : "生成令牌";
   };
   const refreshMcp = async () => {
@@ -449,7 +446,7 @@ export function openGlobalSettingsDialog(opts: {
       mcpTokenBox.style.display = "";
       mcpTokenNote.style.display = "";
       copyBtn.textContent = "复制";
-      // 重新读取生效状态（环境变量/配置文件来源优先时仍报告原来源）。
+      // 重新读取生效状态。
       const status = await api.getMcpSettings().catch(() => null);
       renderMcp(
         status ?? {

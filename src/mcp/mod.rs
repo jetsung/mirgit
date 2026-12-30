@@ -2,8 +2,8 @@
 //!
 //! - `POST /mcp`：单条 JSON-RPC 2.0 消息；依次做 Origin 校验 → Bearer 认证 → 协议分发；
 //! - `GET` / `DELETE /mcp`：返回 405（不提供 SSE 流与会话）；
-//! - 认证令牌来源优先级：环境变量 `MIRGIT_MCP_TOKEN` > 配置文件 `mcp_token` >
-//!   数据库 `settings` 表 `mcp_token`；三者皆无时一律 401；
+//! - 认证令牌只来自数据库 `settings` 表 `mcp_token`（由设置页生成）；
+//!   未配置时一律 401；同一令牌也可经 `Authorization: Bearer` 访问 REST API；
 //! - 不分配 `Mcp-Session-Id`，无跨请求会话状态。
 
 pub mod protocol;
@@ -21,22 +21,18 @@ use serde_json::{Value, json};
 use crate::web::SharedState;
 use protocol::{IncomingMessage, RpcError};
 
-/// 当前生效的 MCP 令牌（环境变量 > 配置文件 > 数据库设置）。
+/// 当前生效的访问令牌（只来自数据库设置）。
 ///
-/// 数据库读取失败时按未配置处理（fail closed），不影响环境变量/配置文件来源。
+/// 数据库读取失败时按未配置处理（fail closed）。
 pub async fn effective_token(state: &SharedState) -> Option<token::EffectiveToken> {
     let settings = match crate::db::settings::get(&state.db, token::SETTINGS_KEY).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::warn!("读取 MCP 令牌设置失败：{e:#}");
+            tracing::warn!("读取访问令牌设置失败：{e:#}");
             None
         }
     };
-    token::resolve_token(
-        state.mcp_token_env.as_deref(),
-        state.mcp_token_file.as_deref(),
-        settings.as_deref(),
-    )
+    token::resolve_token(settings.as_deref())
 }
 
 /// 校验 `Origin` 头：携带 `Origin` 时其 `host[:port]` 必须与请求 `Host` 一致
@@ -222,8 +218,17 @@ mod tests {
 
     const TOKEN: &str = "mgt_test-token-1234";
 
-    async fn test_state(env_token: Option<&str>, file_token: Option<&str>) -> SharedState {
-        make_test_state(env_token, file_token).await
+    async fn test_state() -> SharedState {
+        make_test_state().await
+    }
+
+    /// 测试状态 + 数据库设置令牌。
+    async fn state_with_token(value: &str) -> SharedState {
+        let state = test_state().await;
+        crate::db::settings::set(&state.db, token::SETTINGS_KEY, value)
+            .await
+            .unwrap();
+        state
     }
 
     fn request(
@@ -259,8 +264,8 @@ mod tests {
         send_request(app, req).await
     }
 
-    async fn app_with_env_token() -> Router {
-        crate::web::router(test_state(Some(TOKEN), None).await)
+    async fn app_with_token() -> Router {
+        crate::web::router(state_with_token(TOKEN).await)
     }
 
     fn bearer() -> String {
@@ -269,7 +274,7 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_requires_valid_bearer() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         let body = rpc(
             json!(1),
             "initialize",
@@ -298,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn unconfigured_token_rejects_everything() {
-        let app = crate::web::router(test_state(None, None).await);
+        let app = crate::web::router(test_state().await);
         let body = rpc(json!(1), "initialize", json!({}));
         for auth in [None, Some("Bearer mgt_anything")] {
             let (status, headers, _) = send(&app, post(&body, auth)).await;
@@ -308,32 +313,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn env_token_takes_priority_over_database_token() {
-        let state = test_state(Some(TOKEN), None).await;
-        crate::db::settings::set(&state.db, token::SETTINGS_KEY, "mgt_db-token-9999")
-            .await
-            .unwrap();
-        let app = crate::web::router(state);
+    async fn database_token_authenticates_mcp() {
+        let app = crate::web::router(state_with_token("mgt_db-token-9999").await);
         let body = rpc(json!(1), "ping", json!({}));
-
-        let (status, _, _) = send(&app, post(&body, Some(&bearer()))).await;
-        assert_eq!(status, StatusCode::OK, "环境变量令牌应被接受");
 
         let (status, _, _) = send(&app, post(&body, Some("Bearer mgt_db-token-9999"))).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "数据库令牌应被拒绝");
-    }
-
-    #[tokio::test]
-    async fn file_token_works_when_env_absent() {
-        let app = crate::web::router(test_state(None, Some(TOKEN)).await);
-        let body = rpc(json!(1), "ping", json!({}));
-        let (status, _, _) = send(&app, post(&body, Some(&bearer()))).await;
         assert_eq!(status, StatusCode::OK);
+
+        let (status, _, _) = send(&app, post(&body, Some(&bearer()))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn origin_must_match_host_when_present() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         let body = rpc(json!(1), "ping", json!({}));
         let auth = bearer();
 
@@ -378,7 +371,7 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_negotiates_protocol_version_without_session_header() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         let auth = bearer();
 
         let body = rpc(
@@ -425,7 +418,7 @@ mod tests {
 
     #[tokio::test]
     async fn notification_returns_202_without_body() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         let body = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
         let (status, _, text) = send(&app, post(&body, Some(&bearer()))).await;
         assert_eq!(status, StatusCode::ACCEPTED);
@@ -434,7 +427,7 @@ mod tests {
 
     #[tokio::test]
     async fn ping_and_unknown_method() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         let auth = bearer();
 
         let body = rpc(json!(1), "ping", json!({}));
@@ -453,7 +446,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_json_and_envelope_errors() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         let auth = bearer();
 
         // 非法 JSON → HTTP 400 + -32700 + id null。
@@ -480,14 +473,14 @@ mod tests {
 
     #[tokio::test]
     async fn method_dispatch_routes_tools_and_resources() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         let auth = bearer();
 
         let body = rpc(json!(1), "tools/list", json!({}));
         let (status, _, text) = send(&app, post(&body, Some(&auth))).await;
         assert_eq!(status, StatusCode::OK);
         let value: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 11);
+        assert_eq!(value["result"]["tools"].as_array().unwrap().len(), 12);
 
         let body = rpc(
             json!(2),
@@ -541,7 +534,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_and_delete_are_method_not_allowed() {
-        let app = app_with_env_token().await;
+        let app = app_with_token().await;
         for method in ["GET", "DELETE"] {
             let (status, headers, _) = send(
                 &app,

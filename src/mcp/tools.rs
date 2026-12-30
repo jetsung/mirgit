@@ -27,6 +27,7 @@ const TOOL_NAMES: &[&str] = &[
     "update_repo",
     "create_repo",
     "delete_repo",
+    "transfer_repo",
     "list_mirrors",
     "add_mirror",
     "remove_mirror",
@@ -194,6 +195,41 @@ pub fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 "required": ["owner", "name", "confirm"]
+            }),
+            Annotation {
+                read_only: false,
+                idempotent: false,
+                destructive: true,
+            },
+        ),
+        tool_def(
+            "transfer_repo",
+            "将指定仓库迁移到新的用户或组织（支持多段归属路径）。必须传入 confirm=true 才会执行；缺少确认时不发起任何请求。与仓库删除共享互斥。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "platform_id": {
+                        "type": "string",
+                        "description": "平台 id；缺省使用当前选中的源平台"
+                    },
+                    "owner": {
+                        "type": "string",
+                        "description": "仓库当前归属（用户/组织，可含多段路径）"
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "仓库名（AtomGit 为 URL 路径段）"
+                    },
+                    "new_owner": {
+                        "type": "string",
+                        "description": "目标归属（用户/组织，可含多段路径如 group/sub）"
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "确认操作，必须为 true 才会执行迁移"
+                    }
+                },
+                "required": ["owner", "name", "new_owner", "confirm"]
             }),
             Annotation {
                 read_only: false,
@@ -393,6 +429,7 @@ async fn dispatch_tool(
         "update_repo" => tool_update_repo(state, arguments).await,
         "create_repo" => tool_create_repo(state, arguments).await,
         "delete_repo" => tool_delete_repo(state, arguments).await,
+        "transfer_repo" => tool_transfer_repo(state, arguments).await,
         "list_mirrors" => tool_list_mirrors(state, arguments).await,
         "add_mirror" => tool_add_mirror(state, arguments).await,
         "remove_mirror" => tool_remove_mirror(state, arguments).await,
@@ -589,6 +626,33 @@ async fn tool_delete_repo(state: &SharedState, arguments: &Value) -> Result<Valu
     }))
 }
 
+/// `transfer_repo`：必须 `confirm=true`；与 Web 端共享 `repo_transferring` / `repo_deleting` 互斥。
+async fn tool_transfer_repo(state: &SharedState, arguments: &Value) -> Result<Value, String> {
+    let map = require_object(arguments)?;
+    let confirm = optional_bool(map, "confirm", false)?;
+    if !confirm {
+        return Err("迁移仓库会改变仓库归属，需显式传入 confirm=true 确认".to_string());
+    }
+    let platform_id = optional_platform_id(map)?;
+    let owner = required_str(map, "owner")?;
+    let name = required_str(map, "name")?;
+    let new_owner = required_str(map, "new_owner")?;
+    let target = crate::providers::validate_transfer_target(&owner, &new_owner)
+        .map_err(|e| format!("迁移仓库 {owner}/{name} 失败：{e}"))?;
+    let entry = tasks::source_context_for(state, platform_id.as_deref())?;
+    tasks::try_begin_transfer(state)?;
+    tasks::execute_transfer_repo(state, Some(&entry.id), &owner, &name, &target).await?;
+    Ok(json!({
+        "transferred": true,
+        "platform_id": entry.id,
+        "platform_name": entry.name,
+        "owner": owner,
+        "name": name,
+        "new_owner": target,
+        "new_full_name": format!("{target}/{name}"),
+    }))
+}
+
 /// `list_mirrors`：拉取脱敏镜像列表。
 async fn tool_list_mirrors(state: &SharedState, arguments: &Value) -> Result<Value, String> {
     let map = require_object(arguments)?;
@@ -727,7 +791,7 @@ mod tests {
         selected: Option<&str>,
         repos: Vec<(String, Vec<RepoSummary>)>,
     ) -> SharedState {
-        let state = base_test_state(None, None).await;
+        let state = base_test_state().await;
         {
             let mut holder = lock(&state.holder);
             holder.config.platforms = platforms;
@@ -785,7 +849,7 @@ mod tests {
             );
             assert_eq!(get(name)["annotations"]["destructiveHint"], false);
         }
-        for name in ["delete_repo", "remove_mirror"] {
+        for name in ["delete_repo", "transfer_repo", "remove_mirror"] {
             assert_eq!(
                 get(name)["annotations"]["destructiveHint"],
                 true,
@@ -800,7 +864,7 @@ mod tests {
                 "{name} 应幂等"
             );
         }
-        for name in ["create_repo", "add_mirror"] {
+        for name in ["create_repo", "transfer_repo", "add_mirror"] {
             assert_eq!(
                 get(name)["annotations"]["idempotentHint"],
                 false,
@@ -1371,6 +1435,211 @@ mod tests {
         .unwrap();
         assert_tool_error(&result, "删除仓库 alice/demo 失败");
         assert!(!lock(&state.holder).repo_deleting, "失败出口应复位标志");
+    }
+
+    #[tokio::test]
+    async fn transfer_repo_requires_confirm_without_request() {
+        let mut server = mockito::Server::new_async().await;
+        let no_request = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let platform = gitea_platform("p1", &server.url());
+        let state = test_state(vec![platform], Some("p1"), vec![]).await;
+
+        // 缺少 confirm。
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": "acme"
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "confirm=true");
+
+        // confirm=false。
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": "acme", "confirm": false
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "confirm=true");
+
+        // confirm 类型错误。
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": "acme", "confirm": "yes"
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "参数 confirm 必须是布尔值");
+
+        no_request.assert_async().await;
+        assert!(
+            !lock(&state.holder).repo_transferring,
+            "未执行时不得置位互斥标志"
+        );
+    }
+
+    #[tokio::test]
+    async fn transfer_repo_confirmed_transfers_and_updates_cache() {
+        let mut server = mockito::Server::new_async().await;
+        let transfer = server
+            .mock("POST", "/api/v1/repos/alice/demo/transfer")
+            .match_body(mockito::Matcher::Json(json!({"new_owner": "acme"})))
+            .with_status(202)
+            .expect(1)
+            .create_async()
+            .await;
+        let platform = gitea_platform("p1", &server.url());
+        let state = test_state(
+            vec![platform],
+            Some("p1"),
+            vec![(
+                "p1".into(),
+                vec![
+                    repo_summary("alice", "demo", vec![]),
+                    repo_summary("alice", "keep", vec![]),
+                ],
+            )],
+        )
+        .await;
+        let mut rx = state.hub.subscribe();
+
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": " acme ", "confirm": true
+            }}),
+        )
+        .await
+        .unwrap();
+        assert!(result.get("isError").is_none(), "{result}");
+        let structured = &result["structuredContent"];
+        assert_eq!(structured["transferred"], true);
+        assert_eq!(structured["platform_id"], "p1");
+        assert_eq!(structured["new_owner"], "acme");
+        assert_eq!(structured["new_full_name"], "acme/demo");
+        transfer.assert_async().await;
+        {
+            let holder = lock(&state.holder);
+            assert!(!holder.repo_transferring, "完成后应复位互斥标志");
+            let moved = holder.repos_cache["p1"]
+                .iter()
+                .find(|r| r.name == "demo")
+                .expect("迁移行应仍在缓存");
+            assert_eq!(moved.owner, "acme");
+            assert_eq!(moved.full_name, "acme/demo");
+            assert!(moved.web_url.is_none());
+        }
+        let stored = state.cache.load_all().await.unwrap();
+        assert_eq!(stored["p1"].len(), 2, "缓存落库应保留两行");
+        let mut got_transferred = false;
+        while let Ok(msg) = rx.try_recv() {
+            if msg.starts_with("repo-transferred|") {
+                got_transferred = true;
+            }
+        }
+        assert!(got_transferred, "应推送 repo-transferred 事件");
+    }
+
+    #[tokio::test]
+    async fn transfer_repo_mutex_rejects_and_failure_resets_flag() {
+        let mut server = mockito::Server::new_async().await;
+        let platform = gitea_platform("p1", &server.url());
+        let state = test_state(vec![platform], Some("p1"), vec![]).await;
+
+        // 互斥：已有迁移执行中 → 拒绝且不发起请求。
+        lock(&state.holder).repo_transferring = true;
+        let no_request = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": "acme", "confirm": true
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "仓库迁移进行中");
+        no_request.assert_async().await;
+        assert!(
+            lock(&state.holder).repo_transferring,
+            "拒绝时不应改动既有标志"
+        );
+
+        // 互斥：删除进行中 → 拒绝。
+        lock(&state.holder).repo_transferring = false;
+        lock(&state.holder).repo_deleting = true;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": "acme", "confirm": true
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "仓库删除进行中");
+        assert!(
+            !lock(&state.holder).repo_transferring,
+            "拒绝时不得置位迁移标志"
+        );
+        lock(&state.holder).repo_deleting = false;
+
+        // 失败出口复位标志。
+        server
+            .mock("POST", "/api/v1/repos/alice/demo/transfer")
+            .with_status(500)
+            .with_body("boom")
+            .expect(1)
+            .create_async()
+            .await;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": "acme", "confirm": true
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "迁移仓库 alice/demo 失败");
+        assert!(!lock(&state.holder).repo_transferring, "失败出口应复位标志");
+    }
+
+    #[tokio::test]
+    async fn transfer_repo_invalid_target_rejects_without_request() {
+        let mut server = mockito::Server::new_async().await;
+        let no_request = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let platform = gitea_platform("p1", &server.url());
+        let state = test_state(vec![platform], Some("p1"), vec![]).await;
+        let result = handle_tools_call(
+            &state,
+            &json!({"name": "transfer_repo", "arguments": {
+                "owner": "alice", "name": "demo", "new_owner": "Alice", "confirm": true
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_tool_error(&result, "目标归属与当前归属相同");
+        no_request.assert_async().await;
+        assert!(
+            !lock(&state.holder).repo_transferring,
+            "校验失败不得置位互斥标志"
+        );
     }
 
     #[tokio::test]

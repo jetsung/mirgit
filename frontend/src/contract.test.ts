@@ -182,7 +182,7 @@ describe("契约：MCP 令牌管理", () => {
     expect(status.masked_token).toBe("****a1b2");
     expect(Object.keys(status)).toEqual(["enabled", "source", "masked_token"]);
     // 来源枚举与后端 TokenSource::as_str 一致。
-    const sources: McpTokenSource[] = ["env", "config", "settings", "none"];
+    const sources: McpTokenSource[] = ["settings", "none"];
     expect(sources).toContain(status.source);
   });
 

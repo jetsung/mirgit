@@ -338,7 +338,7 @@ mod tests {
         selected: Option<&str>,
         repos: Vec<(String, Vec<RepoSummary>)>,
     ) -> SharedState {
-        let state = base_test_state(None, None).await;
+        let state = base_test_state().await;
         {
             let mut holder = lock(&state.holder);
             holder.config.platforms = platforms;

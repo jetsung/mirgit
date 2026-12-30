@@ -34,7 +34,8 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
 ### Gitea / Forgejo
 
 - 自建或官方实例均可；API 基址可填站点根或带 `/api/v1`（自动归一化）。
-- 令牌需要仓库读写权限；删除仓库需对应删除权限。Forgejo 为独立实现（已从
+- 令牌需要仓库读写权限；删除仓库需对应删除权限；迁移仓库需仓库管理员权限。
+  Forgejo 为独立实现（已从
   Gitea 硬分叉），端点当前与 Gitea v1 一致。
 - 推送镜像创建载荷固定 `interval = "0"`（不做周期重推）且 `sync_on_commit = true`
   （提交触发同步）；写操作失败文案透传平台响应体原因（管理员策略、地址白名单、
@@ -43,7 +44,8 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
 ### GitLab
 
 - 令牌需 **`api` scope**（只读 scope 会导致写操作 403）；删除需 Owner 权限
-  （删除返回 202 即成功，项目进入回收站）。
+  （删除返回 202 即成功，项目进入回收站）；迁移需 `api` scope 且通常需要 Owner
+  权限（目标命名空间用多段路径原样提交）。
 - 路径参数整体 URL 编码（`/` → `%2F`）；owner 非配置用户名时经 `/namespaces`
   匹配 `namespace_id`。主页（website）字段 GitLab 不支持更新。
 
@@ -51,6 +53,8 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
 
 - 令牌需仓库读写权限；删除仓库需 `delete_repo` scope（或细粒度令牌
   Administration: write）；仓库改名后删除请求会跟随 301/307 重定向。
+- 迁移仓库需 admin 权限（经典令牌 `repo` scope 或细粒度令牌 Administration:
+  write）；迁移到个人账号需对方接受。
 - GitHub Enterprise 自建实例请在 API 基址补 `/api/v3`（表单预设固定为官方时，
   GHE 请用对应自建配置）。
 
@@ -65,6 +69,8 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
 - 创建推送镜像受平台限速：**滑动一分钟内最多 5 次创建**，客户端在发起前主动
   排队等待窗口释放；**单仓同时最多 5 条推送镜像**，已达上限时「添加」禁用，
   「移除」仍可用。
+- 迁移仓库需仓库管理权限，目标组织需存在且当前用户对其有权限；仓库按 URL
+  路径段 `path` 寻址。
 
 ### CNB
 
@@ -74,6 +80,7 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
   空值占位）。CNB 将「通过 Open API 删除组织下资源」归入危险操作且**默认关闭**：
   需到 `https://cnb.cool/<组织>/-/settings/groupControl` 开启（删除确认窗提供
   说明与一键跳转）。
+- 迁移仓库需 `repo-manage:rw` 与 `repo-code:rw`（不发送 identity ticket 请求头）。
 
 ### Codeup（阿里云云效）
 
@@ -83,6 +90,9 @@ MirGit 内置七类平台适配器（`src/providers/`），同一平台可添加
   可在此填写前缀以补全镜像目标路径与自动建仓；留空时退回 `<用户名>/<仓库名>`。
 - 更新使用 `PUT`；删除按「仓库名 + 完整归属路径」解析内部数字 id，响应体需
   `result == true` 才算成功。
+- 迁移按内部数字 id 解析源组织、源仓库与目标代码组（多段目标经目标组织
+  namespace 查询），目标代码组需存在；2xx 且 `success`/`result` 非布尔 `false`
+  才算成功。
 
 ## 镜像目标路径与组织映射
 

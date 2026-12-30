@@ -1,17 +1,16 @@
-//! MCP 访问令牌：来源解析（环境变量 > 配置文件 > 数据库设置）、生成、脱敏与常量时间比较。
+//! MCP / API 访问令牌：数据库设置读取、生成、脱敏与常量时间比较。
 //!
-//! 令牌明文只在生成接口响应中出现一次；展示、日志与错误消息一律经 [`masked`] 脱敏。
+//! 令牌只保存在数据库 `settings` 表（键 `mcp_token`），由登录后的全局设置页生成；
+//! 明文只在生成接口响应中出现一次；展示、日志与错误消息一律经 [`masked`] 脱敏。
 
 use crate::models::mask_token;
 
-/// 数据库 `settings` 表中的 MCP 令牌键。
+/// 数据库 `settings` 表中的访问令牌键。
 pub const SETTINGS_KEY: &str = "mcp_token";
 
-/// 令牌来源（按优先级从高到低）。
+/// 令牌来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenSource {
-    Env,
-    Config,
     Settings,
     None,
 }
@@ -20,8 +19,6 @@ impl TokenSource {
     /// 对外展示的来源标识。
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Env => "env",
-            Self::Config => "config",
             Self::Settings => "settings",
             Self::None => "none",
         }
@@ -35,27 +32,18 @@ pub struct EffectiveToken {
     pub source: TokenSource,
 }
 
-/// 解析生效令牌（纯函数，便于单测）：空白值视为未设置；优先级 env > config > settings。
-pub fn resolve_token(
-    env: Option<&str>,
-    config: Option<&str>,
-    settings: Option<&str>,
-) -> Option<EffectiveToken> {
-    let pick = |value: Option<&str>, source: TokenSource| {
-        value
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| EffectiveToken {
-                token: s.to_string(),
-                source,
-            })
-    };
-    pick(env, TokenSource::Env)
-        .or_else(|| pick(config, TokenSource::Config))
-        .or_else(|| pick(settings, TokenSource::Settings))
+/// 解析生效令牌（纯函数，便于单测）：空白值视为未设置。
+pub fn resolve_token(settings: Option<&str>) -> Option<EffectiveToken> {
+    settings
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| EffectiveToken {
+            token: s.to_string(),
+            source: TokenSource::Settings,
+        })
 }
 
-/// 生成新的 MCP 访问令牌：`mgt_` + 64 位十六进制（两组 UUID v4 随机位，约 244 位熵）。
+/// 生成新的访问令牌：`mgt_` + 64 位十六进制（两组 UUID v4 随机位，约 244 位熵）。
 pub fn generate_token() -> String {
     format!(
         "mgt_{}{}",
@@ -95,33 +83,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_prefers_env_then_config_then_settings() {
-        let all = resolve_token(Some("env-tk"), Some("cfg-tk"), Some("db-tk")).unwrap();
-        assert_eq!(all.token, "env-tk");
-        assert_eq!(all.source, TokenSource::Env);
-
-        let cfg = resolve_token(None, Some("cfg-tk"), Some("db-tk")).unwrap();
-        assert_eq!(cfg.token, "cfg-tk");
-        assert_eq!(cfg.source, TokenSource::Config);
-
-        let db = resolve_token(None, None, Some("db-tk")).unwrap();
+    fn resolve_reads_settings_token() {
+        let db = resolve_token(Some("db-tk")).unwrap();
         assert_eq!(db.token, "db-tk");
         assert_eq!(db.source, TokenSource::Settings);
 
-        assert!(resolve_token(None, None, None).is_none());
+        assert!(resolve_token(None).is_none());
     }
 
     #[test]
     fn resolve_ignores_blank_values() {
-        let db = resolve_token(Some("  "), Some(""), Some("db-tk")).unwrap();
-        assert_eq!(db.source, TokenSource::Settings);
-        assert!(resolve_token(Some("\t"), Some(" "), Some("")).is_none());
+        assert!(resolve_token(Some("  ")).is_none());
+        assert!(resolve_token(Some("\t")).is_none());
+        assert!(resolve_token(Some("")).is_none());
     }
 
     #[test]
     fn source_labels_match_protocol() {
-        assert_eq!(TokenSource::Env.as_str(), "env");
-        assert_eq!(TokenSource::Config.as_str(), "config");
         assert_eq!(TokenSource::Settings.as_str(), "settings");
         assert_eq!(TokenSource::None.as_str(), "none");
     }

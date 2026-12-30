@@ -1129,8 +1129,6 @@ mod tests {
             db,
             cache,
             hub: EventHub::new(),
-            mcp_token_env: None,
-            mcp_token_file: None,
         }
     }
 

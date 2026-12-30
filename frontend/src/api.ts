@@ -101,7 +101,7 @@ export const setGlobalSettings = (requestTimeoutSecs: number) =>
     body: JSON.stringify({ request_timeout_secs: requestTimeoutSecs }),
   });
 
-// ----- MCP 服务令牌（会话认证；Bearer 令牌用于根路径 /mcp） -----
+// ----- 访问令牌（管理端点经会话或 Bearer 认证；同一令牌用于 /mcp 与 REST API） -----
 
 /** 读取 MCP 服务状态：启用状态、生效来源与脱敏令牌。 */
 export const getMcpSettings = () => call<McpStatus>("/api/mcp");

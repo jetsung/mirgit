@@ -181,8 +181,8 @@ export interface OperationResultEvent {
 
 // ----- MCP 令牌管理（web/mod.rs 的 /api/mcp* 端点） -----
 
-/** MCP 令牌生效来源（与 src/mcp/token.rs 的 TokenSource::as_str 对齐）。 */
-export type McpTokenSource = "env" | "config" | "settings" | "none";
+/** 访问令牌来源（与 src/mcp/token.rs 的 TokenSource::as_str 对齐）。 */
+export type McpTokenSource = "settings" | "none";
 
 /** MCP 服务状态（GET /api/mcp）：令牌仅脱敏展示。 */
 export interface McpStatus {

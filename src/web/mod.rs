@@ -4,7 +4,8 @@
 //! - REST handler 薄壳承接原 `commands.rs` 命令语义（`Result<T, String>` → HTTP）；
 //! - 后台任务经 `tokio::spawn` 执行，事件经 `broadcast` 通道推送，SSE 端点消费；
 //! - 共享状态 `SharedState` 持有原 `AppStateHolder` + 数据库池 + 事件通道；
-//! - 管理路由统一经 `require_auth` 校验会话，未认证返回 401。
+//! - 管理路由统一经 `require_auth` 校验会话 Cookie 或访问令牌（`Authorization: Bearer`），
+//!   未认证返回 401。
 
 pub mod auth;
 
@@ -80,14 +81,11 @@ pub struct SharedState {
     pub db: DbPool,
     pub cache: crate::repo_cache::RepoCache,
     pub hub: EventHub,
-    /// 环境变量 `MIRGIT_MCP_TOKEN` 提供的 MCP 令牌（来源展示与优先级解析）。
-    pub mcp_token_env: Option<String>,
-    /// 配置文件 `mcp_token` 提供的 MCP 令牌（来源展示与优先级解析）。
-    pub mcp_token_file: Option<String>,
 }
 
-/// 中间件：校验会话已登录；未认证返回 401（不泄露任何业务信息）。
-async fn require_auth(State(_state): State<SharedState>, req: Request, next: Next) -> Response {
+/// 中间件：校验会话已登录或携带有效访问令牌（`Authorization: Bearer`）；
+/// 未认证返回 401（不泄露任何业务信息）。
+async fn require_auth(State(state): State<SharedState>, req: Request, next: Next) -> Response {
     let session = req.extensions().get::<tower_sessions::Session>().cloned();
     let authed = match session {
         Some(s) => s
@@ -97,19 +95,28 @@ async fn require_auth(State(_state): State<SharedState>, req: Request, next: Nex
             .unwrap_or(false),
         None => false,
     };
-    if !authed {
-        // 登录/设置口令页面放行（SPA 入口），其余一律 401 由前端跳转登录页。
-        let path = req.uri().path();
-        if is_public_page(path) {
+    if authed {
+        return next.run(req).await;
+    }
+    // 访问令牌（与 /mcp 共用设置页生成的同一个令牌）。
+    if let Some(candidate) = crate::mcp::bearer_token(req.headers()) {
+        let effective = crate::mcp::effective_token(&state).await;
+        if crate::mcp::token::verify_bearer(effective.as_ref(), candidate) {
             return next.run(req).await;
         }
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"ok": false, "message": "未登录或会话已过期"})),
-        )
-            .into_response();
     }
-    next.run(req).await
+    // 登录/设置口令页面放行（SPA 入口），其余一律 401 由前端跳转登录页。
+    if is_public_page(req.uri().path()) {
+        return next.run(req).await;
+    }
+    let mut resp = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"ok": false, "message": "未登录、会话已过期或访问令牌无效"})),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    resp
 }
 
 /// 业务错误 → HTTP 响应（400 + 中文文案；对齐原 `Result<T, String>` 语义）。
@@ -287,9 +294,9 @@ struct SettingsPayload {
     request_timeout_secs: u64,
 }
 
-// ===== MCP 访问令牌管理 handlers（会话认证） =====
+// ===== 访问令牌管理 handlers（会话 Cookie 或 Bearer 令牌认证） =====
 
-/// GET /api/mcp：MCP 启用状态、生效来源与脱敏令牌。
+/// GET /api/mcp：访问令牌启用状态、来源与脱敏值。
 async fn get_mcp_settings(State(state): State<SharedState>) -> Response {
     let effective = crate::mcp::effective_token(&state).await;
     let (enabled, source, masked_token) = match &effective {
@@ -308,20 +315,16 @@ async fn get_mcp_settings(State(state): State<SharedState>) -> Response {
     .into_response()
 }
 
-/// POST /api/mcp/token：生成新的数据库 MCP 令牌（明文仅本次响应返回一次）。
+/// POST /api/mcp/token：生成并保存新的访问令牌（明文仅本次响应返回一次）。
 async fn generate_mcp_token(State(state): State<SharedState>) -> Response {
     let token_value = crate::mcp::token::generate_token();
     if let Err(e) =
         crate::db::settings::set(&state.db, crate::mcp::token::SETTINGS_KEY, &token_value).await
     {
-        return biz_error(format!("保存 MCP 令牌失败：{e:#}"));
+        return biz_error(format!("保存访问令牌失败：{e:#}"));
     }
-    let effective = crate::mcp::effective_token(&state).await;
-    let source = effective
-        .as_ref()
-        .map(|t| t.source.as_str())
-        .unwrap_or(crate::mcp::token::TokenSource::None.as_str());
-    tracing::info!(source, "已生成新的 MCP 访问令牌");
+    let source = crate::mcp::token::TokenSource::Settings.as_str();
+    tracing::info!(source, "已生成新的访问令牌");
     Json(json!({
         "token": token_value,
         "masked_token": crate::mcp::token::masked(&token_value),
@@ -330,12 +333,12 @@ async fn generate_mcp_token(State(state): State<SharedState>) -> Response {
     .into_response()
 }
 
-/// DELETE /api/mcp/token：清除数据库中的 MCP 令牌（环境变量/配置文件来源不受影响）。
+/// DELETE /api/mcp/token：清除数据库中的访问令牌。
 async fn delete_mcp_token(State(state): State<SharedState>) -> Response {
     if let Err(e) = crate::db::settings::delete(&state.db, crate::mcp::token::SETTINGS_KEY).await {
-        return biz_error(format!("清除 MCP 令牌失败：{e:#}"));
+        return biz_error(format!("清除访问令牌失败：{e:#}"));
     }
-    tracing::info!("已清除数据库中的 MCP 访问令牌");
+    tracing::info!("已清除数据库中的访问令牌");
     (StatusCode::OK, Json(json!({"ok": true}))).into_response()
 }
 
@@ -849,7 +852,7 @@ pub(crate) mod test_support {
     use tower::ServiceExt;
 
     /// 构造测试状态（临时 SQLite 数据库 + 内存事件通道，无平台与缓存）。
-    pub async fn test_state(env_token: Option<&str>, file_token: Option<&str>) -> SharedState {
+    pub async fn test_state() -> SharedState {
         let dir = std::env::temp_dir().join(format!("mirgit-web-{}", uuid::Uuid::new_v4()));
         let db = crate::db::init_pool(&dir, None)
             .await
@@ -872,8 +875,6 @@ pub(crate) mod test_support {
             db,
             cache,
             hub: EventHub::new(),
-            mcp_token_env: env_token.map(str::to_string),
-            mcp_token_file: file_token.map(str::to_string),
         }
     }
 
@@ -970,7 +971,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_token_lifecycle_and_endpoint_auth() {
-        let app = router(test_state(None, None).await);
+        let app = router(test_state().await);
         let cookie = login_cookie(&app).await;
 
         // 未登录访问管理端点 → 401。
@@ -1012,6 +1013,25 @@ mod tests {
         let (status, _, _) = send(&app, mcp_ping_request(&token)).await;
         assert_eq!(status, StatusCode::OK);
 
+        // 同一令牌可经 Bearer 访问受保护 REST API（无需会话 Cookie）。
+        let bearer_get = |uri: &str, token: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (status, _, _) = send(&app, bearer_get("/api/settings", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = send(&app, bearer_get("/api/repos", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 无效 Bearer 令牌访问 REST API 被拒。
+        let (status, headers, _) = send(&app, bearer_get("/api/settings", "mgt_wrong")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(headers.get(header::WWW_AUTHENTICATE).unwrap(), "Bearer");
+
         // 停用数据库令牌。
         let (status, _, text) = send(
             &app,
@@ -1022,10 +1042,12 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["ok"], true);
 
-        // 原令牌访问 /mcp 被拒。
+        // 原令牌访问 /mcp 与 REST API 均被拒。
         let (status, headers, _) = send(&app, mcp_ping_request(&token)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(headers.get(header::WWW_AUTHENTICATE).unwrap(), "Bearer");
+        let (status, _, _) = send(&app, bearer_get("/api/settings", &token)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
 
         // 状态回到未启用。
         let (_, _, text) = send(&app, json_request("GET", "/api/mcp", Some(&cookie), None)).await;
@@ -1035,51 +1057,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn env_token_source_is_reported_and_survives_database_clear() {
-        let app = router(test_state(Some("mgt_env-token-1234"), None).await);
-        let cookie = login_cookie(&app).await;
-
-        let (_, _, text) = send(&app, json_request("GET", "/api/mcp", Some(&cookie), None)).await;
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["enabled"], true);
-        assert_eq!(v["source"], "env");
-        assert_eq!(v["masked_token"], "****1234");
-
-        // 生成数据库令牌不会改变生效来源。
-        let (_, _, text) = send(
-            &app,
-            json_request("POST", "/api/mcp/token", Some(&cookie), None),
-        )
-        .await;
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["source"], "env");
-        assert!(v["token"].as_str().unwrap().starts_with("mgt_"));
-
-        // 清除数据库令牌后环境变量令牌仍有效。
-        let (status, _, _) = send(
-            &app,
-            json_request("DELETE", "/api/mcp/token", Some(&cookie), None),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let (status, _, _) = send(&app, mcp_ping_request("mgt_env-token-1234")).await;
-        assert_eq!(status, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn config_token_source_is_reported() {
-        let app = router(test_state(None, Some("mgt_file-token-5678")).await);
-        let cookie = login_cookie(&app).await;
-        let (_, _, text) = send(&app, json_request("GET", "/api/mcp", Some(&cookie), None)).await;
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["enabled"], true);
-        assert_eq!(v["source"], "config");
-        assert_eq!(v["masked_token"], "****5678");
-    }
-
-    #[tokio::test]
     async fn transfer_repo_auth_mutex_and_dispatch() {
-        let state = test_state(None, None).await;
+        let state = test_state().await;
         let app = router(state.clone());
         let body = r#"{"owner":"alice","name":"demo","new_owner":"acme"}"#;
 

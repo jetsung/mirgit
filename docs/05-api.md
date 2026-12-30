@@ -9,14 +9,17 @@
 `/api` 下），使用 Bearer 令牌认证而非会话 Cookie（见下文「MCP 服务」）。
 除认证引导接口（`auth/status`、
 `auth/setup`、`auth/login`、`auth/logout`）、`official-urls/{type}` 与 `version`
-外均需会话 Cookie 鉴权（未登录返回 401）。错误响应统一为：
+外均需鉴权：会话 Cookie，或设置页生成的访问令牌
+（`Authorization: Bearer <token>`，与 `/mcp` 共用同一令牌）；未认证返回 401。
+错误响应统一为：
 
 ```json
 {"ok": false, "message": "平台名称「Main」已存在"}
 ```
 
 HTTP 400 表示业务校验失败（`message` 为中文原因，平台错误亦透传平台原文）；
-401 未登录或会话过期；409 用于认证状态冲突（口令已设置 / 尚未设置）。
+401 未登录、会话过期或访问令牌无效（附带 `WWW-Authenticate: Bearer`）；409 用于认证状态冲突
+（口令已设置 / 尚未设置）。
 JSON 请求体解析失败同样返回 400 + 上述错误体。
 
 ## 认证（/api/auth）
@@ -75,9 +78,12 @@ curl -b cookie.txt -X POST http://127.0.0.1:18686/api/platforms \
 | POST | `/api/update-repo` | 更新元数据：`{owner, name, update:{description, website, private}}` → SSE `repo-updated` |
 | POST | `/api/delete-repo` | 删除远端仓库：`{owner, name}`（与刷新互斥）→ SSE `repo-deleted` |
 | GET | `/api/repo-deleting` | 删除互斥状态（布尔值） |
+| POST | `/api/transfer-repo` | 迁移仓库归属：`{owner, name, new_owner}`（与删除/迁移互斥）→ SSE `repo-transferred` |
+| GET | `/api/repo-transferring` | 迁移互斥状态（布尔值） |
 
 任务类接口立即返回 `{"ok": true}`，执行结果经 SSE 推送；删除进行中再次触发返回
-400「仓库删除进行中」。更新元数据时 `description` / `website` 为 `null` 表示清空。
+400「仓库删除进行中」，迁移与删除共享互斥（迁移进行中返回「仓库迁移进行中」）。
+更新元数据时 `description` / `website` 为 `null` 表示清空。
 
 ## 推送镜像
 
@@ -111,24 +117,26 @@ curl -b cookie.txt -X POST http://127.0.0.1:18686/api/platforms \
 
 ## MCP 服务
 
-MCP（Model Context Protocol）端点位于**根路径 `/mcp`**（不在 `/api` 下），使用独立
-Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 `/api` 下（会话认证）。
+MCP（Model Context Protocol）端点位于**根路径 `/mcp`**（不在 `/api` 下），使用
+Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 `/api` 下。同一访问令牌也可用于受保护的
+REST API（`Authorization: Bearer <token>`）。
 协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：`2025-03-26` /
 `2025-06-18` / `2025-11-25`），不分配 `Mcp-Session-Id`、不提供 SSE 流与会话删除。
 
-### 令牌管理（会话 Cookie）
+### 令牌管理（会话 Cookie 或 Bearer 令牌）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/mcp` | 状态：`{enabled, source, masked_token}`；`source` 取值 `env` / `config` / `settings` / `none`，`masked_token` 仅末 4 位可见（未启用为空串） |
+| GET | `/api/mcp` | 状态：`{enabled, source, masked_token}`；`source` 取值 `settings` / `none`，`masked_token` 仅末 4 位可见（未启用为空串） |
 | POST | `/api/mcp/token` | 生成并保存新令牌：`{token, masked_token, source}`；明文 `token` **仅本次返回一次** |
-| DELETE | `/api/mcp/token` | 清除数据库中的令牌：`{ok: true}`（环境变量/配置文件来源不受影响） |
+| DELETE | `/api/mcp/token` | 清除数据库中的令牌：`{ok: true}`（清除后 `/mcp` 与 Bearer API 鉴权均失效） |
 
-生效令牌优先级：`MIRGIT_MCP_TOKEN`（环境变量）> `config.toml` 的 `mcp_token` >
-数据库 `settings.mcp_token`（设置页生成）；三者皆无时 `/mcp` 返回 401。
+令牌只保存在数据库 `settings.mcp_token`（设置页生成，不提供环境变量或配置文件配置）；
+未配置时 `/mcp` 返回 401，REST API 仅接受会话 Cookie。同一令牌可用于 `/mcp` 与
+受保护的 REST API：`Authorization: Bearer <token>`。
 
 ```bash
-# 生成 MCP 令牌（需先登录，cookie.txt 见上文）
+# 生成访问令牌（需先登录，cookie.txt 见上文）
 curl -b cookie.txt -X POST http://127.0.0.1:18686/api/mcp/token
 ```
 
@@ -175,6 +183,7 @@ curl -X POST http://127.0.0.1:18686/mcp \
 | `update_repo` | `platform_id?`、`owner`、`name`、`description?`、`website?`、`private` | 更新元数据并返回最新详情（空串/null 清空描述与主页） |
 | `create_repo` | `platform_id`、`path`、`private?`、`description?` | 目标平台建仓，不自动设置镜像 |
 | `delete_repo` | `platform_id?`、`owner`、`name`、`confirm` | 不可逆；`confirm` 非 `true` 时返回 `isError` 且零请求 |
+| `transfer_repo` | `platform_id?`、`owner`、`name`、`new_owner`、`confirm` | 迁移仓库归属（支持多段目标路径）；`confirm` 非 `true` 时返回 `isError` 且零请求；与删除/迁移互斥 |
 | `list_mirrors` | `platform_id?`、`owner`、`repo_path` | 镜像列表（URL 脱敏）；不支持推送镜像的平台返回 `isError` |
 | `add_mirror` | `platform_id?`、`owner`、`repo_path`、`target_platform_id`、`target_path` | 添加镜像，复用全部前置校验 |
 | `remove_mirror` | `platform_id?`、`owner`、`repo_path`、`mirror_ref` | 移除镜像 |
@@ -234,6 +243,7 @@ data: {"ok":false,"message":"…"}
 | `repo-details-loaded` | `{platform_id, details}` | 单仓库详情加载完成 |
 | `repo-updated` | `{platform_id, details}` | 元数据更新完成（同步后的最新详情） |
 | `repo-deleted` | `{platform_id, owner, name}` | 远端仓库删除完成 |
+| `repo-transferred` | `{platform_id, owner, name, new_owner, new_full_name}` | 远端仓库迁移完成（`owner`/`name` 为旧身份，`new_owner`/`new_full_name` 为新身份） |
 | `mirrors-loaded` | `{platform_id, owner, repo_path, mirrors, source}` | 镜像列表或增删后的刷新（`source`: `list` / `action`） |
 | `target-repo-checked` | `{target_platform_id, path, exists, description}` | 目标仓库存在性检测结果 |
 | `operation-result` | `{ok, message}` | 通用操作结果 / 错误提示 |

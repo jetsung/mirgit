@@ -5,3 +5,7 @@
 /site
 
 frontend/.astro/
+
+__pycache__/
+*.py[cod]
+.venv/
