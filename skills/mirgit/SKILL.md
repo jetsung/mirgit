@@ -119,8 +119,8 @@ python3 scripts/mirgit.py api GET /api/config
 # Repository cache of the selected platform
 python3 scripts/mirgit.py api GET /api/repos
 # Token management (status is masked; POST returns plaintext once)
-python3 scripts/mirgit.py api GET /api/mcp
-python3 scripts/mirgit.py api POST /api/mcp/token
+python3 scripts/mirgit.py api GET /api/token
+python3 scripts/mirgit.py api POST /api/token
 ```
 
 Some REST write routes (refresh, update, delete, transfer, mirrors) are
@@ -136,5 +136,5 @@ asynchronous and return `{"ok": true}`; their results arrive on the SSE stream
 - Platform errors are passed through with the upstream message. Report them
   without retrying destructively.
 
-For full protocol details, see the project documentation `docs/05-api.md` and
-`docs/SPEC.md` in the MirGit repository.
+For full protocol details, inspect `tools/list` and `resources/templates/list`
+with the helper, or see the MirGit API documentation.

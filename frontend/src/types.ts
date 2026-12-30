@@ -179,19 +179,19 @@ export interface OperationResultEvent {
   message: string;
 }
 
-// ----- MCP 令牌管理（web/mod.rs 的 /api/mcp* 端点） -----
+// ----- 访问令牌管理（web/mod.rs 的 /api/token 端点） -----
 
 /** 访问令牌来源（与 src/mcp/token.rs 的 TokenSource::as_str 对齐）。 */
 export type McpTokenSource = "settings" | "none";
 
-/** MCP 服务状态（GET /api/mcp）：令牌仅脱敏展示。 */
+/** 访问令牌状态（GET /api/token）：令牌仅脱敏展示。 */
 export interface McpStatus {
   enabled: boolean;
   source: McpTokenSource;
   masked_token: string;
 }
 
-/** 新生成的 MCP 令牌（POST /api/mcp/token）：明文仅本次响应返回一次。 */
+/** 新生成（重置）的访问令牌（POST /api/token）：明文仅本次响应返回一次。 */
 export interface McpTokenGenerated {
   token: string;
   masked_token: string;

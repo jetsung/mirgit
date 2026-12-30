@@ -209,16 +209,16 @@ describe("契约：MCP 令牌管理", () => {
       } as Response;
     }) as typeof fetch;
     try {
-      await api.getMcpSettings();
-      await api.generateMcpToken();
-      await api.deleteMcpToken();
+      await api.getAccessTokenStatus();
+      await api.generateAccessToken();
+      await api.deleteAccessToken();
     } finally {
       globalThis.fetch = originalFetch;
     }
     expect(calls).toEqual([
-      { url: "/api/mcp", method: "GET" },
-      { url: "/api/mcp/token", method: "POST" },
-      { url: "/api/mcp/token", method: "DELETE" },
+      { url: "/api/token", method: "GET" },
+      { url: "/api/token", method: "POST" },
+      { url: "/api/token", method: "DELETE" },
     ]);
   });
 });

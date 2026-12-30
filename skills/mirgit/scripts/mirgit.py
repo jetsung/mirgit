@@ -177,7 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  mirgit.py call list_repos '{\"platform_id\":\"p1\"}'\n"
             "  mirgit.py resource mirgit://settings\n"
             "  mirgit.py api GET /api/settings\n"
-            "  mirgit.py api POST /api/mcp/token\n"
+            "  mirgit.py api POST /api/token\n"
             "\nExit codes: 0 ok, 2 usage/config, 3 HTTP/network, 4 MCP/tool error."
         ),
     )
@@ -219,7 +219,7 @@ def main() -> int:
     if not args.token:
         die(
             "Missing token: set MIRGIT_TOKEN or pass --token "
-            "(generate it in MirGit settings → MCP service).",
+            "(generate it in MirGit 全局设置 → 访问令牌).",
             2,
         )
     base_url = args.url.rstrip("/")

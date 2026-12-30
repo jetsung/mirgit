@@ -103,13 +103,13 @@ export const setGlobalSettings = (requestTimeoutSecs: number) =>
 
 // ----- 访问令牌（管理端点经会话或 Bearer 认证；同一令牌用于 /mcp 与 REST API） -----
 
-/** 读取 MCP 服务状态：启用状态、生效来源与脱敏令牌。 */
-export const getMcpSettings = () => call<McpStatus>("/api/mcp");
-/** 生成（重置）数据库 MCP 令牌：响应中的明文 token 仅返回一次。 */
-export const generateMcpToken = () => post<McpTokenGenerated>("/api/mcp/token");
-/** 停用（清除）数据库 MCP 令牌：环境变量/配置文件来源不受影响。 */
-export const deleteMcpToken = () =>
-  call<{ ok: boolean }>("/api/mcp/token", { method: "DELETE" });
+/** 读取访问令牌状态：启用状态、来源与脱敏令牌。 */
+export const getAccessTokenStatus = () => call<McpStatus>("/api/token");
+/** 生成（重置）数据库访问令牌：响应中的明文 token 仅返回一次。 */
+export const generateAccessToken = () => post<McpTokenGenerated>("/api/token");
+/** 停用（清除）数据库访问令牌。 */
+export const deleteAccessToken = () =>
+  call<{ ok: boolean }>("/api/token", { method: "DELETE" });
 
 // ----- 选择与仓库任务 -----
 

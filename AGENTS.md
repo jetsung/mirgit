@@ -40,7 +40,7 @@
   `/api/transfer-repo`、`/api/repo-transferring`、
   `/api/list-mirrors`、`/api/add-mirror`、`/api/remove-mirror`、`/api/mirror-applying`、
   `/api/check-target-repo`、`/api/create-target-repo`、`/api/open-in-browser`、`/api/events`、
-  `/api/mcp`、`/api/mcp/token`；
+  `/api/token`；
   公开端点：`/api/auth/*`、`/api/official-urls/{platform_type}`、`/api/version`、`/`、
   `/login`、`/setup`、`/app`（Astro 多页入口）、`/favicon.ico`、`/{*path}` 静态资源、
   **根路径 `/mcp`**（POST 为 MCP 无状态 Streamable HTTP 端点，自带 Bearer 认证与 Origin 校验；
@@ -155,10 +155,10 @@
     - **Origin 校验在认证之前**：有 `Origin` 且其 `host[:port]` 与 `Host` 不一致、或 `Origin: null`、
       非 http(s)、带路径 → 403；无 `Origin` 放行（不校验 scheme）。
     - 令牌：`mgt_` + 64 hex；脱敏沿用 `mask_token()`（`****` + 末 4 位）；明文仅在
-      `POST /api/mcp/token` 响应返回一次，`GET /api/mcp`、日志、错误文案、事件/资源一律脱敏。
-      管理端点（会话或 Bearer 认证）：`GET /api/mcp` → `{enabled, source, masked_token}`
-      （source 枚举 `settings`/`none`）；`POST /api/mcp/token` → `{token, masked_token, source}`；
-      `DELETE /api/mcp/token` → `{ok: true}`（清除数据库令牌后 `/mcp` 与 Bearer API 鉴权均失效）。
+      `POST /api/token` 响应返回一次，`GET /api/token`、日志、错误文案、事件/资源一律脱敏。
+      管理端点（会话或 Bearer 认证）：`GET /api/token` → `{enabled, source, masked_token}`
+      （source 枚举 `settings`/`none`）；`POST /api/token` → `{token, masked_token, source}`；
+      `DELETE /api/token` → `{ok: true}`（清除数据库令牌后 `/mcp` 与 Bearer API 鉴权均失效）。
     - 工具（12 个，snake_case，手写 JSON Schema + `annotations` 三项）：`list_platforms`、
       `list_repos`、`get_repo_details`、`get_settings`、`update_repo`、`create_repo`、
       `delete_repo`（`confirm != true` 返回 `isError` 且零请求）、`transfer_repo`

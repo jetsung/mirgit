@@ -296,8 +296,8 @@ struct SettingsPayload {
 
 // ===== 访问令牌管理 handlers（会话 Cookie 或 Bearer 令牌认证） =====
 
-/// GET /api/mcp：访问令牌启用状态、来源与脱敏值。
-async fn get_mcp_settings(State(state): State<SharedState>) -> Response {
+/// GET /api/token：访问令牌启用状态、来源与脱敏值。
+async fn get_access_token_settings(State(state): State<SharedState>) -> Response {
     let effective = crate::mcp::effective_token(&state).await;
     let (enabled, source, masked_token) = match &effective {
         Some(t) => (true, t.source.as_str(), crate::mcp::token::masked(&t.token)),
@@ -315,8 +315,8 @@ async fn get_mcp_settings(State(state): State<SharedState>) -> Response {
     .into_response()
 }
 
-/// POST /api/mcp/token：生成并保存新的访问令牌（明文仅本次响应返回一次）。
-async fn generate_mcp_token(State(state): State<SharedState>) -> Response {
+/// POST /api/token：生成并保存新的访问令牌（明文仅本次响应返回一次）。
+async fn generate_access_token(State(state): State<SharedState>) -> Response {
     let token_value = crate::mcp::token::generate_token();
     if let Err(e) =
         crate::db::settings::set(&state.db, crate::mcp::token::SETTINGS_KEY, &token_value).await
@@ -333,8 +333,8 @@ async fn generate_mcp_token(State(state): State<SharedState>) -> Response {
     .into_response()
 }
 
-/// DELETE /api/mcp/token：清除数据库中的访问令牌。
-async fn delete_mcp_token(State(state): State<SharedState>) -> Response {
+/// DELETE /api/token：清除数据库中的访问令牌。
+async fn delete_access_token(State(state): State<SharedState>) -> Response {
     if let Err(e) = crate::db::settings::delete(&state.db, crate::mcp::token::SETTINGS_KEY).await {
         return biz_error(format!("清除访问令牌失败：{e:#}"));
     }
@@ -794,10 +794,11 @@ pub fn router(state: SharedState) -> Router {
             axum::routing::delete(delete_platform),
         )
         .route("/api/settings", get(get_settings).put(set_settings))
-        .route("/api/mcp", get(get_mcp_settings))
         .route(
-            "/api/mcp/token",
-            post(generate_mcp_token).delete(delete_mcp_token),
+            "/api/token",
+            get(get_access_token_settings)
+                .post(generate_access_token)
+                .delete(delete_access_token),
         )
         .route("/api/select-platform", post(select_platform))
         .route("/api/selected-platform", get(get_selected_platform))
@@ -975,12 +976,12 @@ mod tests {
         let cookie = login_cookie(&app).await;
 
         // 未登录访问管理端点 → 401。
-        let (status, _, _) = send(&app, json_request("GET", "/api/mcp", None, None)).await;
+        let (status, _, _) = send(&app, json_request("GET", "/api/token", None, None)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
         // 初始：未启用。
         let (status, _, text) =
-            send(&app, json_request("GET", "/api/mcp", Some(&cookie), None)).await;
+            send(&app, json_request("GET", "/api/token", Some(&cookie), None)).await;
         assert_eq!(status, StatusCode::OK);
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["enabled"], false);
@@ -990,7 +991,7 @@ mod tests {
         // 生成令牌：明文仅在本次响应出现。
         let (status, _, text) = send(
             &app,
-            json_request("POST", "/api/mcp/token", Some(&cookie), None),
+            json_request("POST", "/api/token", Some(&cookie), None),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1002,7 +1003,7 @@ mod tests {
         assert_eq!(v["source"], "settings");
 
         // 此后 GET 只返回脱敏令牌。
-        let (_, _, text) = send(&app, json_request("GET", "/api/mcp", Some(&cookie), None)).await;
+        let (_, _, text) = send(&app, json_request("GET", "/api/token", Some(&cookie), None)).await;
         assert!(!text.contains(&token), "读取状态不得返回明文令牌");
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["enabled"], true);
@@ -1035,7 +1036,7 @@ mod tests {
         // 停用数据库令牌。
         let (status, _, text) = send(
             &app,
-            json_request("DELETE", "/api/mcp/token", Some(&cookie), None),
+            json_request("DELETE", "/api/token", Some(&cookie), None),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1050,7 +1051,7 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
         // 状态回到未启用。
-        let (_, _, text) = send(&app, json_request("GET", "/api/mcp", Some(&cookie), None)).await;
+        let (_, _, text) = send(&app, json_request("GET", "/api/token", Some(&cookie), None)).await;
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["enabled"], false);
         assert_eq!(v["source"], "none");

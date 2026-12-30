@@ -572,8 +572,8 @@ AtomGit 用 `full_name`；CNB 用 `path`。owner 段缺失时由请求路径或�
 - **访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制），
   只保存在数据库 `settings.mcp_token`（由设置页生成，不提供环境变量/配置文件配置）；
   未配置时 `/mcp` 恒返回 401（默认关闭）。同一令牌也可经 `Authorization: Bearer` 访问
-  受保护的 REST API（与 `/mcp` 共用）。明文仅由 `POST /api/mcp/token` 响应返回一次，
-  `GET /api/mcp`、日志、错误文案与事件载荷一律只出现脱敏值（`****` + 末 4 位）；
+  受保护的 REST API（与 `/mcp` 共用）。明文仅由 `POST /api/token` 响应返回一次，
+  `GET /api/token`、日志、错误文案与事件载荷一律只出现脱敏值（`****` + 末 4 位）；
   比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。
   `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或
   `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。
@@ -647,9 +647,9 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
   不一致返回 `403`；`Origin: null`、非 `http(s)` scheme 或带路径的 `Origin` 一律 `403`；
   不校验 scheme（反代 HTTP/HTTPS 均可用）；**无 `Origin` 头（非浏览器客户端）放行**。
   目的为防 DNS rebinding 跨站访问。
-- 令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：`GET /api/mcp`（状态/来源/脱敏令牌，
-  `source` 取值 `settings` / `none`）、`POST /api/mcp/token`（生成并写数据库，**明文仅本次响应
-  返回一次**）、`DELETE /api/mcp/token`（清除数据库令牌，`/mcp` 与 Bearer API 鉴权均失效）。
+- 令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：`GET /api/token`（状态/来源/脱敏令牌，
+  `source` 取值 `settings` / `none`）、`POST /api/token`（生成并写数据库，**明文仅本次响应
+  返回一次**）、`DELETE /api/token`（清除数据库令牌，`/mcp` 与 Bearer API 鉴权均失效）。
 
 ### 10.4 工具清单
 

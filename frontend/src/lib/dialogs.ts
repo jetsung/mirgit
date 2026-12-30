@@ -424,7 +424,7 @@ export function openGlobalSettingsDialog(opts: {
   };
   const refreshMcp = async () => {
     try {
-      renderMcp(await api.getMcpSettings());
+      renderMcp(await api.getAccessTokenStatus());
     } catch (e) {
       mcpStatusEl.classList.remove("enabled");
       mcpStatusEl.classList.add("disabled");
@@ -440,14 +440,14 @@ export function openGlobalSettingsDialog(opts: {
     delBtn.disabled = true;
     clearMcpErr();
     try {
-      const generated = await api.generateMcpToken();
+      const generated = await api.generateAccessToken();
       mcpPlainToken = generated.token;
       mcpTokenInput.value = generated.token;
       mcpTokenBox.style.display = "";
       mcpTokenNote.style.display = "";
       copyBtn.textContent = "复制";
       // 重新读取生效状态。
-      const status = await api.getMcpSettings().catch(() => null);
+      const status = await api.getAccessTokenStatus().catch(() => null);
       renderMcp(
         status ?? {
           enabled: true,
@@ -471,7 +471,7 @@ export function openGlobalSettingsDialog(opts: {
     delBtn.disabled = true;
     clearMcpErr();
     try {
-      await api.deleteMcpToken();
+      await api.deleteAccessToken();
       clearPlainToken();
       await refreshMcp();
     } catch (e) {
