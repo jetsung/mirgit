@@ -16,6 +16,11 @@
       
       
       
+        <link rel="describedby" href="../llms.txt">
+        
+          <link rel="alternate" type="text/markdown" href="./index.md">
+        
+      
       
         <link rel="prev" href="../04-providers/">
       
@@ -1375,6 +1380,11 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <td>删除仓库（204 即成功）</td>
 </tr>
 <tr>
+<td>POST</td>
+<td><code>/api/v1/repos/{owner}/{repo}/transfer</code></td>
+<td>迁移仓库 <code>{new_owner}</code>（2xx 含 202 即成功；需仓库管理员权限；<strong>待实测</strong>）</td>
+</tr>
+<tr>
 <td>GET</td>
 <td><code>/api/v1/user</code></td>
 <td>当前用户登录名（建仓端点判定）</td>
@@ -1411,7 +1421,8 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
   后续差异各自演进。</li>
 <li>推送镜像契约同 Gitea（<code>interval</code> 恒 <code>"0"</code>、<code>sync_on_commit</code> 恒 <code>true</code>）；
   Forgejo 额外校验 <code>remote_address</code> <strong>不得内嵌凭据</strong>（含 <code>user:token@</code> 直接拒绝）。</li>
-<li>删除仓库 <code>DELETE /api/v1/repos/{owner}/{repo}</code>；详情 / 更新 / 建仓同 Gitea。</li>
+<li>删除仓库 <code>DELETE /api/v1/repos/{owner}/{repo}</code>；详情 / 更新 / 建仓 / 迁移同 Gitea
+  （迁移 <code>POST /api/v1/repos/{owner}/{repo}/transfer</code> <code>{new_owner}</code>，<strong>待实测</strong>）。</li>
 </ul>
 <h2 id="5-gitlab">5. GitLab<a class="headerlink" href="#5-gitlab" title="Permanent link">&para;</a></h2>
 <ul>
@@ -1452,6 +1463,11 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <td>DELETE</td>
 <td><code>/api/v4/projects/{url-encoded path}</code></td>
 <td>删除仓库（<strong>202 即成功</strong>，项目进入回收站；需 Owner）</td>
+</tr>
+<tr>
+<td>PUT</td>
+<td><code>/api/v4/projects/{url-encoded path}/transfer</code></td>
+<td>迁移仓库 <code>{namespace: 目标路径}</code>（多段原样；需 <code>api</code> scope + Owner；<strong>未实测</strong>）</td>
 </tr>
 <tr>
 <td>GET</td>
@@ -1517,6 +1533,11 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <td>删除仓库（需 <code>delete_repo</code> scope；<strong>跟随 301/307 重定向</strong>）</td>
 </tr>
 <tr>
+<td>POST</td>
+<td><code>/repos/{owner}/{repo}/transfer</code></td>
+<td>迁移仓库 <code>{new_owner}</code>（202 受理即成功；跟随 307；需 admin 权限；<strong>待实测</strong>）</td>
+</tr>
+<tr>
 <td>GET</td>
 <td><code>/user</code></td>
 <td>当前用户登录名（建仓端点判定）</td>
@@ -1564,6 +1585,11 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <td>DELETE</td>
 <td><code>/api/v5/repos/{owner}/{repo}</code></td>
 <td>删除仓库（已实测有效）</td>
+</tr>
+<tr>
+<td>POST</td>
+<td><code>/api/v5/repos/{owner}/{repo}/transfer</code></td>
+<td>迁移仓库 <code>{new_owner}</code>（2xx 即成功；寻址用 <code>path</code>；<strong>待实测</strong>）</td>
 </tr>
 <tr>
 <td>GET</td>
@@ -1635,6 +1661,11 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <td><code>/{owner}/{repo}</code></td>
 <td>删除仓库（路径<strong>无 <code>/-/</code></strong>；<strong>必带 <code>x-cnb-identity-ticket</code> 请求头，空值也发</strong>）</td>
 </tr>
+<tr>
+<td>POST</td>
+<td><code>/{owner}/{repo}/-/transfer</code></td>
+<td>迁移仓库 <code>{source, target}</code>（2xx 即成功；需 <code>repo-manage:rw,repo-code:rw</code>；<strong>待实测</strong>）</td>
+</tr>
 </tbody>
 </table>
 <h3 id="_9">行为说明<a class="headerlink" href="#_9" title="Permanent link">&para;</a></h3>
@@ -1642,6 +1673,8 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <li>列表走 <code>/user/repos</code>（<code>/{owner}/-/repos</code> 会按 owner 拉取他人/组织仓库）。</li>
 <li><strong>scope 不足回 401</strong>（<code>{"detail":"…Not enough scope. Required permissions: …","status":401}</code>）
   而非 403；删除需 <code>repo-delete:rw</code>。</li>
+<li><strong>迁移</strong>：<code>POST /{owner}/{repo}/-/transfer</code>，body <code>{"source":"&lt;owner&gt;/&lt;repo&gt;","target":"&lt;目标归属&gt;"}</code>，
+  需 <code>repo-manage:rw</code> 与 <code>repo-code:rw</code>；不发送删除专用的 <code>x-cnb-identity-ticket</code> 头。</li>
 <li><strong>删除受组织管控</strong>：CNB 将「通过 Open API 删除组织下资源」归入危险操作且默认
   关闭，开启页面为 <code>https://cnb.cool/&lt;组织&gt;/-/settings/groupControl</code>（多级归属取
   路径首段顶层组织）；未开启时删除必然失败，错误提示会点名该开关。</li>
@@ -1692,6 +1725,11 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <td><code>/oapi/v1/codeup/organizations/{orgId}/repositories/{repoId}</code></td>
 <td>删除仓库（内部数字 id；2xx 还需响应体 <code>result == true</code>）</td>
 </tr>
+<tr>
+<td>POST</td>
+<td><code>/oapi/v1/codeup/organizations/{orgId}/repositories/transfer</code></td>
+<td>迁移仓库 <code>{groupId, repositoryId}</code>（2xx 且 <code>success</code>/<code>result</code> 非布尔 <code>false</code>；<strong>待实测</strong>）</td>
+</tr>
 </tbody>
 </table>
 <h3 id="_11">行为说明<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h3>
@@ -1703,6 +1741,9 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
   <strong>200 + <code>{"result":false}</code></strong>，必须校验 <code>result == true</code> 才算成功。</li>
 <li><strong>显示路径剥离首段组织名</strong>（组织与内部群组常同名，<code>jetsung/jetsung/x</code> 显示为
   <code>jetsung/x</code>），数据层保留完整归属路径；详情 / 更新 / 删除均依赖完整路径或内部 id。</li>
+<li><strong>迁移解析内部 id</strong>：先按源组织 + 仓库列表定位 <code>repositoryId</code>（未命中零 POST），
+   目标多段归属经目标组织命名空间解析 <code>groupId</code>（未命中零 POST），单段目标取目标
+   组织 <code>id</code>；响应 2xx 仍校验 <code>success</code>/<code>result</code>，明确为布尔 <code>false</code> 时上抛原因。</li>
 <li>Codeup 仓库不支持配置推送镜像（不作为镜像载体），但可作为镜像目标；镜像目标
   路径首段用平台条目的「团队前缀」补全。</li>
 <li>仓库网页地址由 <code>httpUrlToRepo</code> 去 <code>.git</code> 推导。</li>
@@ -1751,6 +1792,16 @@ AtomGit 为单数 <code>permission.admin</code>，GitLab 通过服务端 <code>m
 <td>✅（实测）</td>
 <td>✅（需开关）</td>
 <td>✅（内部 id）</td>
+</tr>
+<tr>
+<td>仓库迁移</td>
+<td>✅（待实测）</td>
+<td>✅（待实测）</td>
+<td>✅（待实测）</td>
+<td>✅（202，待实测）</td>
+<td>✅（待实测）</td>
+<td>✅（待实测）</td>
+<td>✅（内部 id，待实测）</td>
 </tr>
 <tr>
 <td>推送镜像载体（源仓库）</td>

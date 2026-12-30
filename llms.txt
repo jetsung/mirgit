@@ -1,0 +1,27 @@
+# MirGit
+
+> 多平台 Git 仓库纯 API 管理器：在一个界面管理 Gitea / Forgejo / GitLab / GitHub / AtomGit / CNB / 云效 Codeup 仓库
+
+## 指南
+
+- [首页](<https://mirgit.gcli.cn/index.md>)
+- [快速开始](<https://mirgit.gcli.cn/02-getting-started/index.md>)
+- [配置参考](<https://mirgit.gcli.cn/03-configuration/index.md>)
+- [本地开发](<https://mirgit.gcli.cn/06-development/index.md>)
+
+## 架构设计
+
+- [架构设计](<https://mirgit.gcli.cn/01-architecture/index.md>)
+
+## 平台提供商
+
+- [平台提供商](<https://mirgit.gcli.cn/04-providers/index.md>)
+- [上游平台 API](<https://mirgit.gcli.cn/API/index.md>)
+
+## API 参考
+
+- [REST API](<https://mirgit.gcli.cn/05-api/index.md>)
+
+## 功能规范
+
+- [MirGit 功能规范（SPEC）](<https://mirgit.gcli.cn/SPEC/index.md>)

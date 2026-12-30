@@ -16,6 +16,11 @@
       
       
       
+        <link rel="describedby" href="../llms.txt">
+        
+          <link rel="alternate" type="text/markdown" href="./index.md">
+        
+      
       
       
       
@@ -733,7 +738,18 @@
   <a href="#612" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        6.12 应用图标与站点品牌
+        6.12 仓库迁移（远端）
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#613" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        6.13 应用图标与站点品牌
       </span>
     </span>
   </a>
@@ -929,11 +945,11 @@
   Hash <code>mirgit:repo_cache</code>（field = <code>platform_id</code>，value = 仓库摘要 JSON）。</li>
 <li>写路径顺序：<strong>先写数据库（入库）→ 再同步更新 Redis / Valkey（HSET / HDEL）→
   再向前端推送数据</strong>；Redis 写失败仅告警、不回滚已入库数据；数据库写失败则上抛
-  （删除仓库场景回滚内存）。</li>
+  （删除仓库与迁移仓库的写库失败场景回滚内存）。</li>
 <li>进程内 <code>repos_cache</code> 始终是全量读热缓存：启动时从数据库全量加载（真源），
   配置 Redis / Valkey 时用数据库内容原子回填（<code>DEL</code> + <code>HSET</code> 事务，清除陈旧字段）；
   切换平台立即显示。</li>
-<li>每平台一份快照；<strong>刷新成功 / 仓库详情更新 / 仓库删除 / 镜像列表更新后</strong>覆写；拉取失败不写。</li>
+<li>每平台一份快照；<strong>刷新成功 / 仓库详情更新 / 仓库删除 / 仓库迁移 / 镜像列表更新后</strong>覆写；拉取失败不写。</li>
 <li>删除平台时数据库缓存行与 Redis / Valkey 字段一并删除；已配置缓存服务但启动时
   连接失败则启动报错（不静默降级）。</li>
 </ul>
@@ -971,6 +987,10 @@
 <td>delete_repo</td>
 <td>删除仓库（<strong>不可逆</strong>，UI 侧必须先二次确认）；每个平台都必须各自实现</td>
 </tr>
+<tr>
+<td>transfer_repo</td>
+<td>将仓库转移给指定用户/组织（支持多段归属路径）；每个平台都必须各自实现</td>
+</tr>
 </tbody>
 </table>
 <p>列表展示统一使用 <strong><code>org/repo</code> 全路径（含子孙级）</strong>：
@@ -986,6 +1006,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   建仓 <code>POST /user/repos</code> 或 <code>POST /orgs/{owner}/repos</code> <code>{name, private, auto_init}</code></li>
 <li>权限过滤：<code>permissions.admin == true</code></li>
 <li>删除仓库 <code>DELETE /repos/{owner}/{repo}</code>（204 即成功；路径段按需转义）</li>
+<li>迁移仓库 <code>POST /repos/{owner}/{repo}/transfer</code> <code>{new_owner}</code>（2xx 即成功；需仓库管理员权限；<strong>未实测</strong>）</li>
 <li>推送镜像：列表 <code>GET /repos/{owner}/{repo}/push_mirrors</code>；创建
   <code>POST /repos/{owner}/{repo}/push_mirrors</code> <code>{remote_address, remote_username, remote_password, interval, sync_on_commit}</code>；
   删除 <code>DELETE /repos/{owner}/{repo}/push_mirrors/{remote_name}</code>。
@@ -999,7 +1020,7 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <h3 id="42-forgejo">4.2 Forgejo<a class="headerlink" href="#42-forgejo" title="Permanent link">&para;</a></h3>
 <ul>
 <li>与 Gitea 同构（源自同一 v1 API），但<strong>独立实现</strong>：Forgejo 已与 Gitea 硬分叉，
-  允许未来接口/字段差异各自演进；行为当前同 §4.1（含删除仓库 <code>DELETE /repos/{owner}/{repo}</code>）。</li>
+  允许未来接口/字段差异各自演进；行为当前同 §4.1（含删除仓库 <code>DELETE /repos/{owner}/{repo}</code> 与迁移仓库 <code>POST /repos/{owner}/{repo}/transfer</code>）。</li>
 <li>推送镜像契约同 §4.1（含 <code>interval</code> 恒 <code>"0"</code>、<code>sync_on_commit</code> 恒 <code>true</code>）；
   Forgejo 把「<code>interval</code> 解析失败」与「短于 <code>Mirror.MinInterval</code>」合并为同一个 400 分支，
   且额外校验 <code>remote_address</code> <strong>不得内嵌凭据</strong>（含 <code>user:token@</code> 会被直接拒绝）。</li>
@@ -1015,16 +1036,16 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <li>删除仓库 <code>DELETE /repos/{owner}/{repo}</code>（<strong>须跟随 301/307</strong>：仓库改名后平台以重定向
   给出新路径，不跟随会把删除请求丢在旧地址上；令牌需 <code>delete_repo</code> scope
   或细粒度令牌 Administration: write）</li>
+<li>迁移仓库 <code>POST /repos/{owner}/{repo}/transfer</code> <code>{new_owner}</code>（202 即受理；跟随 307 重定向；
+  需仓库 admin 权限——经典令牌 <code>repo</code> scope 或细粒度 <code>Administration: write</code>；迁移到<strong>个人账号</strong>
+  需对方接受后才完成；<strong>未实测</strong>）</li>
 </ul>
 <h3 id="44-atomgit">4.4 AtomGit<a class="headerlink" href="#44-atomgit" title="Permanent link">&para;</a></h3>
 <ul>
 <li>API 根 <code>https://api.atomgit.com/api/v5</code></li>
 <li>鉴权 <code>Authorization: Bearer &lt;t&gt;</code></li>
 <li>列表 <code>GET /user/repos?page=&amp;per_page=</code>（响应 <code>private</code> 为布尔、归属在 <code>namespace.path</code>）；
-  <strong>响应中的 <code>path</code> 为仓库 URL 路径段，可与显示名 <code>name</code> 不同</strong>（如 <code>name=UniDNS</code>、<code>path=unidns）。
-  镜像场景（目标仓库路径初值、镜像 URL、推送镜像 list/create/delete 的源项目标识、源仓库网页地址）
-  一律使用</code>path<code>，缺失时回退</code>name<code>；**详情/更新/删除等其余操作同样用</code>path<code>**——</code>name<code>是显示名
-  （如</code>FlowAnvil<code>对应 URL 段</code>.github<code>），用它寻址会 404。更新载荷的</code>name` 字段是显示名，
+  <strong>响应中的 <code>path</code> 为仓库 URL 路径段，可与显示名 <code>name</code> 不同</strong>（如 <code>name=UniDNS</code>、<code>path=unidns）。 镜像场景（目标仓库路径初值、镜像 URL、推送镜像 list/create/delete 的源项目标识、源仓库网页地址） 一律使用</code>path<code>，缺失时回退</code>name<code>；**详情/更新/删除等其余操作同样用</code>path<code>**——</code>name<code>是显示名 （如</code>FlowAnvil<code>对应 URL 段</code>.github<code>），用它寻址会 404。更新载荷的</code>name` 字段是显示名，
   由 provider 先取一次详情回填，不把显示名改成路径段。</li>
 <li><strong>归属取 <code>namespace.path</code>（<code>full_name</code> 首段），不是 <code>owner.login</code></strong>：AtomGit 的 <code>owner</code> 是仓库创建者，
   仓库转移到其他用户/组织后它不变，用它寻址可能命中同名的旧项目（详情/镜像列表/删除都会错）。
@@ -1056,6 +1077,8 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   <code>{name, path, public, auto_init, default_branch: "main", description}</code>（<code>public</code> 数字、与 private 取反）</li>
 <li>权限过滤：单数 <code>permission.admin == true</code></li>
 <li>删除仓库 <code>DELETE /repos/{owner}/{repo}</code>（<strong>已实测有效</strong>：真实删除成功返回 2xx）</li>
+<li>迁移仓库 <code>POST /repos/{owner}/{repo}/transfer</code> <code>{new_owner}</code>（仓库寻址用 <code>path</code>，缺失回退 <code>name</code>；
+  Bearer 鉴权；<strong>未实测</strong>）</li>
 </ul>
 <h3 id="45-gitlab">4.5 GitLab<a class="headerlink" href="#45-gitlab" title="Permanent link">&para;</a></h3>
 <ul>
@@ -1070,6 +1093,9 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   <code>GET /namespaces?search=</code> 按 <code>full_path</code> 大小写不敏感匹配</li>
 <li>删除仓库 <code>DELETE /projects/{url-encoded path}</code>（<strong>202 即成功</strong>；删除后项目进入回收站，
   需令牌 <code>api</code> scope 且当前用户为 Owner）</li>
+<li>迁移仓库 <code>PUT /projects/{url-encoded path}/transfer</code> <code>{namespace}</code>（目标为路径字符串，
+  多段路径原样放在 JSON 体内；需令牌 <code>api</code> scope 且当前用户对项目与目标命名空间有权限（通常 Owner）；
+  <strong>未实测</strong>）</li>
 </ul>
 <h3 id="46-cnb">4.6 CNB<a class="headerlink" href="#46-cnb" title="Permanent link">&para;</a></h3>
 <ul>
@@ -1089,6 +1115,9 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   未开启时删除必然失败。设置页为 <code>https://cnb.cool/&lt;组织&gt;/-/settings/groupControl</code>
   （多级归属取路径首段的顶层组织）。应用侧的做法：删除确认窗<strong>多一行说明 + 一键跳转该设置页</strong>，
   失败提示里也点名这个开关（详见 §6.11）。</li>
+<li>迁移仓库 <code>POST /{owner}/{repo}/-/transfer</code> <code>{source, target}</code>（<code>source</code> 为 <code>owner/repo</code>、
+  <code>target</code> 为目标归属；需 <code>repo-manage:rw</code> 与 <code>repo-code:rw</code>；不发送删除专用的 identity ticket 头；
+  <strong>未实测</strong>）</li>
 </ul>
 <h3 id="47-codeup">4.7 Codeup（阿里云云效）<a class="headerlink" href="#47-codeup" title="Permanent link">&para;</a></h3>
 <ul>
@@ -1115,6 +1144,9 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   才算删除成功，否则取 <code>errorMessage</code>/<code>message</code>/<code>errorCode</code> 作为原因上抛。</li>
 <li><strong>显示路径剥离首段组织名</strong>（组织与内部群组常同名，<code>jetsung/jetsung/x</code> 显示为 <code>jetsung/x</code>）；
   数据层保留完整归属路径供 API 调用</li>
+<li>迁移仓库 <code>POST /oapi/v1/codeup/organizations/{orgId}/repositories/transfer</code> <code>{groupId, repositoryId}</code>：
+  先解析源组织与源仓库内部数字 id，目标多段归属经目标组织 namespace 解析群组 id、单段用目标组织 id
+  （解析不到即报错且零 POST）；2xx 响应体 <code>success</code>/<code>result</code> 为布尔 <code>false</code> 时上抛；<strong>未实测</strong></li>
 </ul>
 <h2 id="6">6. 用户界面<a class="headerlink" href="#6" title="Permanent link">&para;</a></h2>
 <h3 id="61">6.1 主页面与布局<a class="headerlink" href="#61" title="Permanent link">&para;</a></h3>
@@ -1174,10 +1206,12 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <li><strong>最后更新列单行完整显示</strong>（不折行，溢出裁剪），列宽随内容自动撑开。</li>
 <li><strong>描述列</strong>：默认截断为 30 个字符（超出以 <code>...</code> 结尾），悬停 tooltip 显示完整描述（多行按行渲染）；
   <strong>浏览器最大化时不截断</strong>——完整显示描述（长内容自动折行）。</li>
-<li><strong>右键仓库名</strong>：菜单「访问 / 编辑 / 删除」：</li>
+<li><strong>右键仓库名</strong>：菜单「访问 / 编辑 / 迁移 / 删除」：</li>
 <li>「访问」浏览器打开仓库页面（来源为平台响应，缺失时由平台站点地址 + owner/repo 推导）；</li>
-<li>「删除」位于「编辑」<strong>下方</strong>，点击<strong>只打开二次确认窗</strong>，绝不在此直接发起删除请求；
-    仓库删除进行中或列表正在加载时该项置灰（见 §6.11）；</li>
+<li>「迁移」位于「编辑」与「删除」<strong>之间</strong>，点击只打开迁移确认窗（见 §6.12）；
+    仓库删除/迁移进行中或列表正在加载时「迁移」与「删除」均置灰；</li>
+<li>「删除」位于「迁移」<strong>下方</strong>，点击<strong>只打开二次确认窗</strong>，绝不在此直接发起删除请求；
+    仓库删除/迁移进行中或列表正在加载时该项置灰（见 §6.11）；</li>
 <li>「编辑」打开<strong>仓库信息编辑弹窗</strong>（标签页方式：「仓库信息」与「仓库镜像」两个标签页；
     <strong>标题（<code>编辑仓库：&lt;仓库名&gt;</code>）加粗</strong>；页签维持「仓库信息 / 仓库镜像」两个可切换标签的原样
     （不额外加边框/底色，实测那样反而更难辨认），可点击性由<strong>全局手型光标</strong>提示（见 6.1）；
@@ -1418,7 +1452,26 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   权限不足（<strong>401 与 403 都算</strong>，CNB 的 scope 不足回 401）时在原文后追加一句该操作所需的权限/scope，
   且原文与提示必须拼成<strong>同一条消息</strong>（否则界面只显示其中一句）；错误文案不得含裸令牌。</li>
 </ul>
-<h3 id="612">6.12 应用图标与站点品牌<a class="headerlink" href="#612" title="Permanent link">&para;</a></h3>
+<h3 id="612">6.12 仓库迁移（远端）<a class="headerlink" href="#612" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>入口</strong>：仓库表右键菜单「迁移」（位于「编辑」与「删除」之间）；删除或迁移进行中、或仓库列表加载中时置灰。</li>
+<li><strong>确认弹窗</strong>（<code>Modal</code>，背景点击与 Esc 不关闭）：标题「迁移仓库」加粗；正文逐行展示当前平台（名称与类型）
+  与仓库 <code>full_name</code>，字段名加粗；目标输入框「目标用户/组织：」带当前仓库列表 owner 去重后的
+  <code>&lt;datalist&gt;</code> 候选，同时允许自由输入任意单段或多段路径（如 <code>acme</code>、<code>group/sub</code>）；
+  平台差异弱化说明：GitHub 个人目标需对方接受、GitLab 需 <code>api</code> scope 及目标命名空间权限、
+  CNB 需 <code>repo-manage:rw</code> 与 <code>repo-code:rw</code>、Codeup 目标代码组需已存在，其余平台说明目标用户/组织需存在且有权限；
+  行内错误区：目标为空、含空白/空路径段/首尾 <code>/</code>、或与当前 owner 相同（忽略大小写）时显示错误、
+  不发请求、不关窗；确认后关闭弹窗再发起请求。</li>
+<li><strong>执行与互斥</strong>：迁移经限流退避包装后异步发出；进行中显示「正在迁移仓库 … 至 …」的长驻提示，
+  期间<strong>禁用顶栏「刷新」与仓库右键「迁移」「删除」</strong>；迁移与删除共享互斥（同一时刻只允许一项），
+  无论成功或失败均复位互斥标志，失败时透传平台原文与 401/403 权限提示（不含裸令牌）。</li>
+<li><strong>成功后的收尾</strong>：不重拉列表——后端按旧 <code>owner</code>/<code>name</code> 就地更新缓存行
+  （<code>owner = 新归属</code>、<code>full_name = &lt;新归属&gt;/&lt;name&gt;</code>、<code>web_url</code> 清空，仓库名与其余字段不变）并落盘；
+  成功后推送 <code>repo-transferred</code> 事件（<code>platform_id</code>、旧 <code>owner</code>/<code>name</code>、<code>new_owner</code>、<code>new_full_name</code>）
+  与成功提示；前端仅在事件属于当前选中平台时原地更新匹配行与选中项（<code>web_url = null</code>），不整表刷新。
+  若远端迁移成功但本地缓存写库失败，回滚内存列表并明确提示「已迁移，但本地列表写入失败」。</li>
+</ul>
+<h3 id="613">6.13 应用图标与站点品牌<a class="headerlink" href="#613" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>单一图标资产源</strong>：品牌图标资产为 <code>assets/icons/mirgit.svg</code>；浏览器标签页 favicon 与部署实例品牌资产均由该资产派生，确保同源 artwork。图标采用深色圆角矩形底与青紫渐变对称双弧，在浅色与深色主题下均有良好对比。</li>
 <li><strong>favicon 输出</strong>：<code>GET /favicon.ico</code> 返回内嵌品牌图标（优先 <code>favicon.ico</code>/<code>favicon.png</code>，兜底 <code>mirgit.svg</code> 以 <code>image/svg+xml</code> 输出），浏览器标签页显示该 artwork；前端入口以 <code>/favicon.svg</code> 链接同一资产。</li>

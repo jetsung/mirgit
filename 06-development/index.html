@@ -16,6 +16,11 @@
       
       
       
+        <link rel="describedby" href="../llms.txt">
+        
+          <link rel="alternate" type="text/markdown" href="./index.md">
+        
+      
       
         <link rel="prev" href="../05-api/">
       
@@ -761,7 +766,7 @@
 </tr>
 <tr>
 <td><code>just check</code></td>
-<td>提交门禁：fmt + clippy <code>-D warnings</code> + <code>cargo test</code> + vitest + astro check</td>
+<td>提交门禁：fmt + clippy <code>-D warnings</code> + <code>cargo test</code> + vitest + 类型检查（<code>tsc --noEmit --runExternalCode</code>）</td>
 </tr>
 <tr>
 <td><code>just frontend-check</code></td>
@@ -794,7 +799,7 @@
   <code>types.ts</code> 与后端 SSE 载荷契约对齐（<code>contract.test.ts</code> 断言）。</li>
 </ul>
 <h2 id="_3">测试与检查<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>just<span class="w"> </span>check<span class="w">          </span><span class="c1"># 后端 fmt / clippy(-D warnings) / cargo test + 前端 vitest / astro check</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>just<span class="w"> </span>check<span class="w">          </span><span class="c1"># 后端 fmt / clippy(-D warnings) / cargo test + 前端 vitest / 类型检查</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w">          </span><span class="c1"># 仅后端（mockito 模拟各平台 HTTP；无需真实令牌）</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>npm<span class="w"> </span>--prefix<span class="w"> </span>frontend<span class="w"> </span>run<span class="w"> </span><span class="nb">test</span><span class="w">     </span><span class="c1"># 仅前端 vitest（纯函数与契约测试）</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>npm<span class="w"> </span>--prefix<span class="w"> </span>frontend<span class="w"> </span>run<span class="w"> </span>build<span class="w">    </span><span class="c1"># astro build 产物验证</span>
@@ -822,7 +827,7 @@
 <h2 id="github-actions">GitHub Actions<a class="headerlink" href="#github-actions" title="Permanent link">&para;</a></h2>
 <p><code>.github/workflows/</code> 提供七条流水线：</p>
 <ul>
-<li><code>ci.yml</code>：<code>main</code>/<code>dev*</code> 推送与 PR——前端（<code>npm ci</code>、<code>astro check</code>、<code>vitest</code>、
+<li><code>ci.yml</code>：<code>main</code>/<code>dev*</code> 推送与 PR——前端（<code>npm ci</code>、<code>npm run typecheck</code>、<code>vitest</code>、
   <code>astro build</code>）与 Rust（<code>cargo fmt --check</code>、<code>clippy --all-targets -- -D warnings</code>、
   <code>cargo test</code>）并行校验。</li>
 <li><code>docker-dev.yml</code>：<code>dev*</code> 分支相关路径变更——构建 amd64/arm64 镜像并推送
