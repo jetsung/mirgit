@@ -1513,8 +1513,8 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
 <li><strong>访问令牌</strong>：独立于管理员口令与平台令牌的 Bearer 令牌（格式 <code>mgt_</code> + 64 位十六进制），
   只保存在数据库 <code>settings.mcp_token</code>（由设置页生成，不提供环境变量/配置文件配置）；
   未配置时 <code>/mcp</code> 恒返回 401（默认关闭）。同一令牌也可经 <code>Authorization: Bearer</code> 访问
-  受保护的 REST API（与 <code>/mcp</code> 共用）。明文仅由 <code>POST /api/mcp/token</code> 响应返回一次，
-  <code>GET /api/mcp</code>、日志、错误文案与事件载荷一律只出现脱敏值（<code>****</code> + 末 4 位）；
+  受保护的 REST API（与 <code>/mcp</code> 共用）。明文仅由 <code>POST /api/token</code> 响应返回一次，
+  <code>GET /api/token</code>、日志、错误文案与事件载荷一律只出现脱敏值（<code>****</code> + 末 4 位）；
   比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。
   <code>/mcp</code> 在认证前校验 <code>Origin</code>（有 <code>Origin</code> 且其 <code>host[:port]</code> 与请求 <code>Host</code> 不一致，或
   <code>Origin: null</code> / 非 http(s) / 带路径 → 403；无 <code>Origin</code> 的非浏览器客户端放行），防 DNS rebinding。
@@ -1617,9 +1617,9 @@ AtomGit 用 <code>full_name</code>；CNB 用 <code>path</code>。owner 段缺失
   不一致返回 <code>403</code>；<code>Origin: null</code>、非 <code>http(s)</code> scheme 或带路径的 <code>Origin</code> 一律 <code>403</code>；
   不校验 scheme（反代 HTTP/HTTPS 均可用）；<strong>无 <code>Origin</code> 头（非浏览器客户端）放行</strong>。
   目的为防 DNS rebinding 跨站访问。</li>
-<li>令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：<code>GET /api/mcp</code>（状态/来源/脱敏令牌，
-  <code>source</code> 取值 <code>settings</code> / <code>none</code>）、<code>POST /api/mcp/token</code>（生成并写数据库，<strong>明文仅本次响应
-  返回一次</strong>）、<code>DELETE /api/mcp/token</code>（清除数据库令牌，<code>/mcp</code> 与 Bearer API 鉴权均失效）。</li>
+<li>令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：<code>GET /api/token</code>（状态/来源/脱敏令牌，
+  <code>source</code> 取值 <code>settings</code> / <code>none</code>）、<code>POST /api/token</code>（生成并写数据库，<strong>明文仅本次响应
+  返回一次</strong>）、<code>DELETE /api/token</code>（清除数据库令牌，<code>/mcp</code> 与 Bearer API 鉴权均失效）。</li>
 </ul>
 <h3 id="104">10.4 工具清单<a class="headerlink" href="#104" title="Permanent link">&para;</a></h3>
 <table>

@@ -265,7 +265,7 @@ MirGit 是**多平台 Git 仓库的纯 API 管理器**：
 - **打开外部链接的唯一实现**是前端 `api.openInBrowser(url)`（内部 `window.open(url, "_blank", "noopener")`）； 服务端 `/api/open-in-browser` 只校验并回传目标 URL，**零子进程**；UI 里所有 「访问 / 前往设置页」类跳转都必须经它，**不得改用富文本超链接等由界面框架自行唤起浏览器的通道** （约束的抓手是前端跳转函数，不是文案）。
 - 配置文件落盘使用私有权限（0600）；使用 SQLite 时数据库文件位于数据目录，同样应限制访问权限。
 - **忘记口令的运维通道**：`reset-password` 子命令连接配置指向的数据库，交互式输入新口令 （符合口令策略）后覆盖口令哈希，**不校验旧口令**；执行前应停止服务以避免写冲突， 完成后重启服务即可用新口令登录。该操作不影响平台条目与令牌。
-- **访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制）， 只保存在数据库 `settings.mcp_token`（由设置页生成，不提供环境变量/配置文件配置）； 未配置时 `/mcp` 恒返回 401（默认关闭）。同一令牌也可经 `Authorization: Bearer` 访问 受保护的 REST API（与 `/mcp` 共用）。明文仅由 `POST /api/mcp/token` 响应返回一次， `GET /api/mcp`、日志、错误文案与事件载荷一律只出现脱敏值（`****` + 末 4 位）； 比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。 `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或 `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。 公网部署应经 TLS 反向代理，避免令牌明文传输。
+- **访问令牌**：独立于管理员口令与平台令牌的 Bearer 令牌（格式 `mgt_` + 64 位十六进制）， 只保存在数据库 `settings.mcp_token`（由设置页生成，不提供环境变量/配置文件配置）； 未配置时 `/mcp` 恒返回 401（默认关闭）。同一令牌也可经 `Authorization: Bearer` 访问 受保护的 REST API（与 `/mcp` 共用）。明文仅由 `POST /api/token` 响应返回一次， `GET /api/token`、日志、错误文案与事件载荷一律只出现脱敏值（`****` + 末 4 位）； 比较采用常量时间实现；认证失败不区分「缺失」「格式错」「不匹配」。 `/mcp` 在认证前校验 `Origin`（有 `Origin` 且其 `host[:port]` 与请求 `Host` 不一致，或 `Origin: null` / 非 http(s) / 带路径 → 403；无 `Origin` 的非浏览器客户端放行），防 DNS rebinding。 公网部署应经 TLS 反向代理，避免令牌明文传输。
 
 ## 9\. 错误处理
 
@@ -311,7 +311,7 @@ MirGit 在现有 axum 进程内提供 MCP（Model Context Protocol）服务，�
 - 请求头 `Authorization: Bearer <token>`（scheme 大小写不敏感）；缺失、格式错、不匹配或未配置 统一返回 `401` + `WWW-Authenticate: Bearer` + 简短 JSON 错误体，不区分具体原因。
 - 令牌比较使用**常量时间**实现；令牌格式 `mgt_` + 64 位十六进制（约 244 位随机）。
 - **Origin 校验在认证之前**：请求携带 `Origin` 时解析其 `host[:port]` 与请求 `Host` 头比较， 不一致返回 `403`；`Origin: null`、非 `http(s)` scheme 或带路径的 `Origin` 一律 `403`； 不校验 scheme（反代 HTTP/HTTPS 均可用）；**无 `Origin` 头（非浏览器客户端）放行**。 目的为防 DNS rebinding 跨站访问。
-- 令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：`GET /api/mcp`（状态/来源/脱敏令牌， `source` 取值 `settings` / `none`）、`POST /api/mcp/token`（生成并写数据库，**明文仅本次响应 返回一次**）、`DELETE /api/mcp/token`（清除数据库令牌，`/mcp` 与 Bearer API 鉴权均失效）。
+- 令牌管理接口（会话 Cookie 或 Bearer 令牌认证）：`GET /api/token`（状态/来源/脱敏令牌， `source` 取值 `settings` / `none`）、`POST /api/token`（生成并写数据库，**明文仅本次响应 返回一次**）、`DELETE /api/token`（清除数据库令牌，`/mcp` 与 Bearer API 鉴权均失效）。
 
 ### 10.4 工具清单
 

@@ -98,24 +98,28 @@ curl -b cookie.txt -X POST http://127.0.0.1:18686/api/platforms \
 
 服务端不执行任何外部命令（零子进程）；URL 为空返回 400。
 
-## MCP 服务
+## 访问令牌
 
-MCP（Model Context Protocol）端点位于**根路径 `/mcp`**（不在 `/api` 下），使用 Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 `/api` 下。同一访问令牌也可用于受保护的 REST API（`Authorization: Bearer <token>`）。 协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：`2025-03-26` / `2025-06-18` / `2025-11-25`），不分配 `Mcp-Session-Id`、不提供 SSE 流与会话删除。
+访问令牌管理接口位于 `/api/token`，同时用于根路径 `/mcp` 端点与受保护的 REST API （`Authorization: Bearer <token>`）。 协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：`2025-03-26` / `2025-06-18` / `2025-11-25`），不分配 `Mcp-Session-Id`、不提供 SSE 流与会话删除。
 
 ### 令牌管理（会话 Cookie 或 Bearer 令牌）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/mcp` | 状态：`{enabled, source, masked_token}`；`source` 取值 `settings` / `none`，`masked_token` 仅末 4 位可见（未启用为空串） |
-| POST | `/api/mcp/token` | 生成并保存新令牌：`{token, masked_token, source}`；明文 `token` **仅本次返回一次** |
-| DELETE | `/api/mcp/token` | 清除数据库中的令牌：`{ok: true}`（清除后 `/mcp` 与 Bearer API 鉴权均失效） |
+| GET | `/api/token` | 状态：`{enabled, source, masked_token}`；`source` 取值 `settings` / `none`，`masked_token` 仅末 4 位可见（未启用为空串） |
+| POST | `/api/token` | 生成并保存新令牌：`{token, masked_token, source}`；明文 `token` **仅本次返回一次** |
+| DELETE | `/api/token` | 清除数据库中的令牌：`{ok: true}`（清除后 `/mcp` 与 Bearer API 鉴权均失效） |
 
 令牌只保存在数据库 `settings.mcp_token`（设置页生成，不提供环境变量或配置文件配置）； 未配置时 `/mcp` 返回 401，REST API 仅接受会话 Cookie。同一令牌可用于 `/mcp` 与 受保护的 REST API：`Authorization: Bearer <token>`。
 
 ```bash
 # 生成访问令牌（需先登录，cookie.txt 见上文）
-curl -b cookie.txt -X POST http://127.0.0.1:18686/api/mcp/token
+curl -b cookie.txt -X POST http://127.0.0.1:18686/api/token
 ```
+
+## MCP 服务
+
+MCP（Model Context Protocol）端点位于**根路径 `/mcp`**（不在 `/api` 下），使用 Bearer 令牌认证而非会话 Cookie。
 
 ### 端点（POST /mcp）
 

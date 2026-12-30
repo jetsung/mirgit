@@ -540,15 +540,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#mcp" class="md-nav__link">
+  <a href="#_6" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        MCP 服务
+        访问令牌
       </span>
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="MCP 服务">
+    <nav class="md-nav" aria-label="访问令牌">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -562,6 +562,23 @@
   
 </li>
         
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        MCP 服务
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MCP 服务">
+      <ul class="md-nav__list">
+        
           <li class="md-nav__item">
   <a href="#post-mcp" class="md-nav__link">
     <span class="md-ellipsis">
@@ -574,7 +591,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_6" class="md-nav__link">
+  <a href="#_7" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         工具与资源
@@ -585,7 +602,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_7" class="md-nav__link">
+  <a href="#_8" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         客户端配置示例
@@ -752,15 +769,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#mcp" class="md-nav__link">
+  <a href="#_6" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        MCP 服务
+        访问令牌
       </span>
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="MCP 服务">
+    <nav class="md-nav" aria-label="访问令牌">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -774,6 +791,23 @@
   
 </li>
         
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mcp" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        MCP 服务
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MCP 服务">
+      <ul class="md-nav__list">
+        
           <li class="md-nav__item">
   <a href="#post-mcp" class="md-nav__link">
     <span class="md-ellipsis">
@@ -786,7 +820,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_6" class="md-nav__link">
+  <a href="#_7" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         工具与资源
@@ -797,7 +831,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_7" class="md-nav__link">
+  <a href="#_8" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         客户端配置示例
@@ -1112,10 +1146,9 @@ JSON 请求体解析失败同样返回 400 + 上述错误体。</p>
 </tbody>
 </table>
 <p>服务端不执行任何外部命令（零子进程）；URL 为空返回 400。</p>
-<h2 id="mcp">MCP 服务<a class="headerlink" href="#mcp" title="Permanent link">&para;</a></h2>
-<p>MCP（Model Context Protocol）端点位于<strong>根路径 <code>/mcp</code></strong>（不在 <code>/api</code> 下），使用
-Bearer 令牌认证而非会话 Cookie；令牌管理接口仍在 <code>/api</code> 下。同一访问令牌也可用于受保护的
-REST API（<code>Authorization: Bearer &lt;token&gt;</code>）。
+<h2 id="_6">访问令牌<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h2>
+<p>访问令牌管理接口位于 <code>/api/token</code>，同时用于根路径 <code>/mcp</code> 端点与受保护的 REST API
+（<code>Authorization: Bearer &lt;token&gt;</code>）。
 协议为无状态 Streamable HTTP + JSON-RPC 2.0 子集（2025-era：<code>2025-03-26</code> /
 <code>2025-06-18</code> / <code>2025-11-25</code>），不分配 <code>Mcp-Session-Id</code>、不提供 SSE 流与会话删除。</p>
 <h3 id="cookie-bearer">令牌管理（会话 Cookie 或 Bearer 令牌）<a class="headerlink" href="#cookie-bearer" title="Permanent link">&para;</a></h3>
@@ -1130,17 +1163,17 @@ REST API（<code>Authorization: Bearer &lt;token&gt;</code>）。
 <tbody>
 <tr>
 <td>GET</td>
-<td><code>/api/mcp</code></td>
+<td><code>/api/token</code></td>
 <td>状态：<code>{enabled, source, masked_token}</code>；<code>source</code> 取值 <code>settings</code> / <code>none</code>，<code>masked_token</code> 仅末 4 位可见（未启用为空串）</td>
 </tr>
 <tr>
 <td>POST</td>
-<td><code>/api/mcp/token</code></td>
+<td><code>/api/token</code></td>
 <td>生成并保存新令牌：<code>{token, masked_token, source}</code>；明文 <code>token</code> <strong>仅本次返回一次</strong></td>
 </tr>
 <tr>
 <td>DELETE</td>
-<td><code>/api/mcp/token</code></td>
+<td><code>/api/token</code></td>
 <td>清除数据库中的令牌：<code>{ok: true}</code>（清除后 <code>/mcp</code> 与 Bearer API 鉴权均失效）</td>
 </tr>
 </tbody>
@@ -1149,8 +1182,11 @@ REST API（<code>Authorization: Bearer &lt;token&gt;</code>）。
 未配置时 <code>/mcp</code> 返回 401，REST API 仅接受会话 Cookie。同一令牌可用于 <code>/mcp</code> 与
 受保护的 REST API：<code>Authorization: Bearer &lt;token&gt;</code>。</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># 生成访问令牌（需先登录，cookie.txt 见上文）</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>curl<span class="w"> </span>-b<span class="w"> </span>cookie.txt<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://127.0.0.1:18686/api/mcp/token
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>curl<span class="w"> </span>-b<span class="w"> </span>cookie.txt<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://127.0.0.1:18686/api/token
 </span></code></pre></div>
+<h2 id="mcp">MCP 服务<a class="headerlink" href="#mcp" title="Permanent link">&para;</a></h2>
+<p>MCP（Model Context Protocol）端点位于<strong>根路径 <code>/mcp</code></strong>（不在 <code>/api</code> 下），使用
+Bearer 令牌认证而非会话 Cookie。</p>
 <h3 id="post-mcp">端点（POST /mcp）<a class="headerlink" href="#post-mcp" title="Permanent link">&para;</a></h3>
 <ul>
 <li>认证：<code>Authorization: Bearer &lt;token&gt;</code>；缺失/错误/未配置返回 <code>401</code> +
@@ -1181,7 +1217,7 @@ REST API（<code>Authorization: Bearer &lt;token&gt;</code>）。
 </span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
 </span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_repos","arguments":{}}}'</span>
 </span></code></pre></div>
-<h3 id="_6">工具与资源<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h3>
+<h3 id="_7">工具与资源<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
 <tr>
@@ -1288,7 +1324,7 @@ REST API（<code>Authorization: Bearer &lt;token&gt;</code>）。
 </tbody>
 </table>
 <p>未知 URI/平台/仓库不在缓存 → JSON-RPC <code>-32602</code>（<code>error.data.uri</code> 回传 URI）。</p>
-<h3 id="_7">客户端配置示例<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h3>
+<h3 id="_8">客户端配置示例<a class="headerlink" href="#_8" title="Permanent link">&para;</a></h3>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span>
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">"mcpServers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 </span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="nt">"mirgit"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
