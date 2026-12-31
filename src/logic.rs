@@ -979,7 +979,10 @@ mod tests {
         );
 
         // 最后更新列从默认倒序点击：正序 → 回到倒序
-        let u1 = toggle_repo_sort(Some((RepoSortColumn::Updated, false)), RepoSortColumn::Updated);
+        let u1 = toggle_repo_sort(
+            Some((RepoSortColumn::Updated, false)),
+            RepoSortColumn::Updated,
+        );
         assert_eq!(u1, Some((RepoSortColumn::Updated, true)), "正序");
         let u2 = toggle_repo_sort(u1, RepoSortColumn::Updated);
         assert_eq!(

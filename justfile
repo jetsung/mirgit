@@ -44,6 +44,11 @@ default:
 
 # ---- 检查（提交前建议全跑一遍）----
 
+# 自动修复 Rust 代码格式（等价于去掉 --check 的 cargo fmt）
+[group('check')]
+@fmt:
+    cargo fmt --all
+
 # 后端 + 前端全量检查（fmt/clippy/test + 类型检查/vitest）
 [group('check')]
 @check:
