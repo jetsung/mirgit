@@ -1,6 +1,6 @@
 # MirGit
 
-多平台 Git 仓库纯 API 管理器 —— 基于 Rust（axum + SQLite / PostgreSQL / MySQL）与 Astro（原生 TypeScript，无 React）
+自托管的多平台 Git 仓库与推送镜像纯 API 管理服务—— 基于 Rust（axum + SQLite / PostgreSQL / MySQL）与 Astro（原生 TypeScript，无 React）
 的 **Web 应用**，用于在同一个界面中管理多个 Git 托管平台（Gitea / Forgejo /
 GitLab / GitHub / AtomGit / CNB / 云效 Codeup）上的仓库。单二进制部署，
 前端产物经 rust-embed 编译期嵌入，浏览器访问即用。
