@@ -7,6 +7,17 @@ import type { RepoSummary } from "../types";
 
 export type RepoSortColumn = "path" | "description" | "visibility" | "updated";
 
+export interface RepoSortState {
+  column: RepoSortColumn;
+  ascending: boolean;
+}
+
+/** 默认排序：最后更新倒序（最近更新优先）。 */
+export const DEFAULT_REPO_SORT: RepoSortState = {
+  column: "updated",
+  ascending: false,
+};
+
 /** 判定仓库是否匹配搜索查询词（空查询全匹配）。 */
 export function repoMatchesSearch(repo: RepoSummary, query: string): boolean {
   const q = query.trim().toLowerCase();
@@ -73,14 +84,18 @@ export function sortRepos(
   return [...repos].sort((a, b) => compareRepos(a, b, column, ascending));
 }
 
-/** 点击列标题切换排序状态：升序 → 降序 → 恢复默认（null），三态循环。 */
+/** 点击列标题切换排序状态：升序 → 降序 → 恢复默认（最后更新倒序），三态循环；
+ * 默认列（最后更新）在降序时再次点击切回升序。 */
 export function toggleRepoSort(
-  current: { column: RepoSortColumn; ascending: boolean } | null,
+  current: RepoSortState | null,
   clicked: RepoSortColumn,
-): { column: RepoSortColumn; ascending: boolean } | null {
+): RepoSortState {
   if (current && current.column === clicked) {
     if (current.ascending) return { column: clicked, ascending: false };
-    return null;
+    if (clicked === DEFAULT_REPO_SORT.column) {
+      return { column: clicked, ascending: true };
+    }
+    return { ...DEFAULT_REPO_SORT };
   }
   return { column: clicked, ascending: true };
 }

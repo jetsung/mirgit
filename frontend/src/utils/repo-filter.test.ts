@@ -3,6 +3,7 @@ import {
   applySelectAll,
   compareRepos,
   computeSelectAllState,
+  DEFAULT_REPO_SORT,
   repoMatchesSearch,
   sortRepos,
   toggleRepoSort,
@@ -115,9 +116,18 @@ describe("单列排序", () => {
     expect(desc.map((r) => r.full_name)).toEqual(["team/Beta", "team/alpha"]);
   });
 
-  it("column=null 保持默认加载顺序", () => {
-    const list = sortRepos([beta, alpha], null, true);
-    expect(list.map((r) => r.full_name)).toEqual(["team/Beta", "team/alpha"]);
+  it("默认排序为最后更新倒序（最近更新优先，缺失值排末尾）", () => {
+    expect(DEFAULT_REPO_SORT).toEqual({ column: "updated", ascending: false });
+    const list = sortRepos(
+      [alpha, blankdesc, beta],
+      DEFAULT_REPO_SORT.column,
+      DEFAULT_REPO_SORT.ascending,
+    );
+    expect(list.map((r) => r.full_name)).toEqual([
+      "team/Beta",
+      "team/alpha",
+      "team/blankdesc",
+    ]);
   });
 
   it("compareRepos 对相等键返回 0（稳定排序前提）", () => {
@@ -165,14 +175,21 @@ describe("表头全选（三态派生与切换）", () => {
 describe("排序状态切换（三态循环）", () => {
   const col: RepoSortColumn = "path";
 
-  it("None → 升序 → 降序 → None → 升序", () => {
+  it("非默认列：升序 → 降序 → 默认（最后更新倒序）", () => {
     expect(toggleRepoSort(null, col)).toEqual({ column: col, ascending: true });
     expect(toggleRepoSort({ column: col, ascending: true }, col)).toEqual({
       column: col,
       ascending: false,
     });
-    expect(toggleRepoSort({ column: col, ascending: false }, col)).toBeNull();
-    expect(toggleRepoSort(null, col)).toEqual({ column: col, ascending: true });
+    expect(toggleRepoSort({ column: col, ascending: false }, col)).toEqual(
+      DEFAULT_REPO_SORT,
+    );
+  });
+
+  it("最后更新列从默认倒序点击：正序 → 回到倒序", () => {
+    const asc = toggleRepoSort(DEFAULT_REPO_SORT, "updated");
+    expect(asc).toEqual({ column: "updated", ascending: true });
+    expect(toggleRepoSort(asc, "updated")).toEqual(DEFAULT_REPO_SORT);
   });
 
   it("点击其他列直接切到该列升序", () => {

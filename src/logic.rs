@@ -371,15 +371,18 @@ pub fn sort_repo_refs(repos: &mut [&RepoSummary], column: RepoSortColumn, ascend
 }
 
 #[allow(dead_code)]
-/// 点击列标题切换排序状态：正序（升序）→ 倒序（降序）→ 原来的排序（默认加载顺序），三态循环；
-/// 点击不同列时直接切到该列的正序。
+/// 点击列标题切换排序状态：正序（升序）→ 倒序（降序）→ 默认排序（最后更新倒序），三态循环；
+/// 默认列（最后更新）在降序时再次点击切回正序；点击不同列时直接切到该列正序。
 pub fn toggle_repo_sort(
     current: Option<(RepoSortColumn, bool)>,
     clicked: RepoSortColumn,
 ) -> Option<(RepoSortColumn, bool)> {
     match current {
         Some((col, true)) if col == clicked => Some((col, false)),
-        Some((col, false)) if col == clicked => None,
+        Some((col, false)) if col == clicked && clicked == RepoSortColumn::Updated => {
+            Some((col, true))
+        }
+        Some((col, false)) if col == clicked => Some((RepoSortColumn::Updated, false)),
         _ => Some((clicked, true)),
     }
 }
@@ -946,7 +949,7 @@ mod tests {
         assert_eq!(vis_list[0].full_name, "team/Beta");
         assert_eq!(vis_list[1].full_name, "team/alpha");
 
-        // 5. 状态转换 toggle_repo_sort：正序（升序）→ 倒序（降序）→ 原来的排序（None）三态循环
+        // 5. 状态转换 toggle_repo_sort：正序（升序）→ 倒序（降序）→ 默认（最后更新倒序）三态循环
         let s0 = None;
         let s1 = toggle_repo_sort(s0, RepoSortColumn::Path);
         assert_eq!(s1, Some((RepoSortColumn::Path, true)), "首次点击：正序");
@@ -955,13 +958,17 @@ mod tests {
         let s2 = toggle_repo_sort(s1, RepoSortColumn::Path);
         assert_eq!(s2, Some((RepoSortColumn::Path, false)), "二次点击：倒序");
 
-        // 第三次点击同列：原来的排序（None）
+        // 第三次点击同列：默认排序（最后更新倒序）
         let s3 = toggle_repo_sort(s2, RepoSortColumn::Path);
-        assert_eq!(s3, None, "三次点击：原来的排序");
+        assert_eq!(
+            s3,
+            Some((RepoSortColumn::Updated, false)),
+            "三次点击：回到默认排序"
+        );
 
-        // 第四次点击同列：重新回到正序
+        // 默认状态点击其他列：切到该列正序
         let s4 = toggle_repo_sort(s3, RepoSortColumn::Path);
-        assert_eq!(s4, Some((RepoSortColumn::Path, true)), "四次点击：再次正序");
+        assert_eq!(s4, Some((RepoSortColumn::Path, true)), "重新点击：正序");
 
         // 从倒序点击另一列：切到新列正序
         let s5 = toggle_repo_sort(s2, RepoSortColumn::Description);
@@ -969,6 +976,16 @@ mod tests {
             s5,
             Some((RepoSortColumn::Description, true)),
             "换列点击：新列正序"
+        );
+
+        // 最后更新列从默认倒序点击：正序 → 回到倒序
+        let u1 = toggle_repo_sort(Some((RepoSortColumn::Updated, false)), RepoSortColumn::Updated);
+        assert_eq!(u1, Some((RepoSortColumn::Updated, true)), "正序");
+        let u2 = toggle_repo_sort(u1, RepoSortColumn::Updated);
+        assert_eq!(
+            u2,
+            Some((RepoSortColumn::Updated, false)),
+            "再次点击：回到倒序"
         );
     }
 }

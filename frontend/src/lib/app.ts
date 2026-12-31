@@ -16,10 +16,12 @@ import {
   applyCheckRange,
   applySelectAll,
   computeSelectAllState,
+  DEFAULT_REPO_SORT,
   repoMatchesSearch,
   sortRepos,
   toggleRepoSort,
   type RepoSortColumn,
+  type RepoSortState,
 } from "../utils/repo-filter";
 import { mirrorSettingsUrl, normalizeCodeupTargetPath, splitRepoPath } from "../utils/mirror-path";
 import { truncate_chars } from "../utils/display";
@@ -62,11 +64,6 @@ export function sanitizeMirrorUrl(url: string): string {
   return m ? `${m[1]}${m[3]}` : url;
 }
 
-interface SortState {
-  column: RepoSortColumn;
-  ascending: boolean;
-}
-
 interface HoverState {
   repo: RepoSummary;
   x: number;
@@ -82,7 +79,7 @@ const state = {
   repoTransferring: false,
   message: null as string | null,
   search: "",
-  sort: null as SortState | null,
+  sort: { ...DEFAULT_REPO_SORT } as RepoSortState,
   selectedRepo: null as RepoSummary | null,
   hover: null as HoverState | null,
   checkedRepos: {} as Record<string, boolean>,
@@ -123,7 +120,7 @@ function sourcePathOf(repo: RepoSummary): string {
 
 function filteredRepos(): RepoSummary[] {
   const matched = state.repos.filter((r) => repoMatchesSearch(r, state.search));
-  return sortRepos(matched, state.sort?.column ?? null, state.sort?.ascending ?? true);
+  return sortRepos(matched, state.sort.column, state.sort.ascending);
 }
 
 // ---------- 渲染：侧栏 ----------
@@ -202,7 +199,7 @@ function renderRepoTable(): void {
   const visibleNames = filtered.map((r) => r.full_name);
   const selectAll = computeSelectAllState(visibleNames, state.checkedRepos);
   const indicator = (key: RepoSortColumn) =>
-    state.sort?.column === key ? (state.sort.ascending ? " ▲" : " ▼") : "";
+    state.sort.column === key ? (state.sort.ascending ? " ▲" : " ▼") : "";
   const headerCell = (key: RepoSortColumn, cls: string, label: string) =>
     `<th class="${cls} sortable" data-sort="${key}">${label}${indicator(key)}</th>`;
 
@@ -366,7 +363,7 @@ async function selectPlatform(id: string): Promise<void> {
   if (id === state.selectedId) return;
   state.selectedId = id;
   state.search = "";
-  state.sort = null;
+  state.sort = { ...DEFAULT_REPO_SORT };
   state.selectedRepo = null;
   state.hover = null;
   state.checkedRepos = {};

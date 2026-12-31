@@ -70,6 +70,10 @@ export const authSetup = (password: string) => post<void>("/api/auth/setup", { p
 export const authLogin = (password: string) => post<void>("/api/auth/login", { password });
 export const authLogout = () => post<void>("/api/auth/logout");
 
+// ----- 版本 -----
+
+/** 后端版本号（`GET /api/version`）：用于认证页与底部信息展示。 */
+
 // ----- 配置与仓库读取 -----
 
 export const getConfig = () => call<ConfigView>("/api/config");
